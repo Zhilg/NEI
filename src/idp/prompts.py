@@ -39,6 +39,10 @@ a plain paragraph.
 Keep numbered and bulleted lists as Markdown lists.
 Preserve every original list item number and marker VERBATIM: never renumber,
 make numbering sequential, infer missing numbers or replace crossword clue numbers.
+Transcribe ALL readable printed text VERBATIM, including labels inside diagrams,
+charts, figures and engineering title blocks. An [Image: ...] description is an
+addition, NEVER a replacement for transcription. For a text-heavy schematic,
+output its printed labels and title as text in reading order, then the annotation.
 Preserve tables as Markdown tables.
 When a table has many columns, read ALL columns — do not truncate to the first column.
 If a horizontal table is too wide to read in full, note: 'Table too wide, truncated at <column name>'.

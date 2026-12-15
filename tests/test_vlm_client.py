@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from idp.config import settings
+from idp.prompts import markdown_system_prompt
 from idp.vlm_client import (
     VlmClient,
     _entity_items,
@@ -60,6 +61,13 @@ def test_reconstruct_markdown_from_stub(tmp_path):
     assert markdown.count("## Страница") == 3, "one section per page image"
     temperatures = [request["temperature"] for request in server.state.requests if "temperature" in request]
     assert temperatures and all(temperature == 0.0 for temperature in temperatures)
+
+
+def test_ocr_prompt_requires_diagram_text_transcription():
+    prompt = markdown_system_prompt()
+    assert "including labels inside diagrams" in prompt
+    assert "NEVER a replacement for transcription" in prompt
+    assert "engineering title blocks" in prompt
 
 
 def test_truncated_chunk_splits_into_single_pages(tmp_path):
