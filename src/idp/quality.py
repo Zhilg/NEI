@@ -82,7 +82,7 @@ _NEWSPAPER_HEAD_FRAGMENT_RE = re.compile(
 _LEGAL_ANNOTATION_RE = re.compile(
     r"\bсм\.\s+(?:комментарии\s+к\b|(?:предыдущую|будущую)\s+редакцию\b|текст\s+|"
     r"(?:также\s+)?(?:административный\s+регламент|правила|определение|письмо|"
-    r"положение|условия|справку\s+о\s+международных\s+договорах)\b)",
+    r"положение|условия|справку(?:\s+о\s+международных\s+договорах)?)\b)",
     re.IGNORECASE,
 )
 _LEGAL_REVISION_RE = re.compile(
@@ -109,11 +109,14 @@ _SERVICE_RE = re.compile(
     r"документ\s+подписан\s+электронной\s+подписью|"
     r"подписано\s+в\s+печать|тираж\s+\d+|isbn\b|"
     r"signature\b|\[HANDWRITTEN:\s*signature\b|"
+    r"(?:главный|ведущий|старший)\s+научный\s+сотрудник\b|"
+    r"зарегистрировано\s+в\s+минюсте\b|российской\s+федерации\s*$|"
     r"(?:председатель|члены)\s+комиссии(?:\s*:|\s*$))",
     re.IGNORECASE,
 )
 _TITLE_SERVICE_RE = re.compile(
     r"^(?:утверждаю|согласовано|врио\s+начальника|начальнику|командиру|"
+    r"(?:главный|ведущий|старший)\s+научный\s+сотрудник\b|"
     r"директору|генеральному\s+директору|руководителю)\b",
     re.IGNORECASE,
 )
@@ -127,7 +130,7 @@ def validate_document_text(text: str, *, location: str = "text") -> list[dict]:
         issues.append(_issue("text.no_prose", "error", "В TXT нет значимого текстового содержания", location))
     patterns = (
         ("text.html", r"<!--|<\/?(?:html|body|p|div|span|table|br|u|b|i|strong|em)(?:\s|\/?>)", "HTML или служебный комментарий"),
-        ("text.markdown", r"^#{1,6}\s+|\*\*[^*]+\*\*|```|(?:^|\s)\|(?:\s|$)", "Markdown или табличная разметка"),
+        ("text.markdown", r"^#{1,6}\s+|^\*\s+|\*\*[^*]+\*\*|```|(?:^|\s)\|(?:\s|$)", "Markdown или табличная разметка"),
         ("text.base64", r"data:image/[^\s]+;base64,|^[A-Za-z0-9+/]{160,}={0,3}$", "Base64-вложение"),
         ("text.image_annotation", r"\[(?:Image|HANDWRITTEN):|\[Signatures?\]|^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", "Служебная VLM-аннотация"),
         ("text.blank_form", r"_{3,}|\\{8,}|«\s*»\s*\d{2,4}\s*г\.?", "Незаполненное поле или пустая дата бланка"),

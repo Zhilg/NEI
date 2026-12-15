@@ -152,6 +152,7 @@ _LEGAL_BOILERPLATE_RES = [
     re.compile(r"^www\.(consultant|garant)\.(ru|com)", re.IGNORECASE),
     re.compile(r"^гарант\s*:\s*$", re.IGNORECASE),
     re.compile(r"^см\. энциклопедии", re.IGNORECASE),
+    re.compile(r"^о\s+размерах\b.*\bсм\.\s+справку\s*$", re.IGNORECASE),
     re.compile(r"^информация об изменениях\s*:\s*$", re.IGNORECASE),
     re.compile(r"^см\. текст (пункта|наименования|статьи)", re.IGNORECASE),
 ]
@@ -248,13 +249,14 @@ _SERVICE_TAIL_RE = re.compile(
     r"документ\s+подписан\s+электронной\s+подписью\b.*|"
     r"электронная\s+подпись\b.*|сертификат\s*(?:электронной\s+подписи)?\s*[:.].*|"
     r"дело\s*№\s*.*|в\s+дело\s*№\s*.*|входящий\s*(?:№|номер)\s*.*|"
-    r"вх\.?\s*(?:№|номер)\s*.*|исполнено\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}.*)$",
+    r"вх\.?\s*(?:№|номер)\s*.*|исполнено\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}.*|"
+    r"зарегистрировано\s+в\s+минюсте\b.*|российской\s+федерации)$",
     re.IGNORECASE,
 )
 _SIGNER_POSITION_RE = re.compile(
     r"^(?:[а-яё]+\s+)?(?:начальник[а-яё]*|командир[а-яё]*|директор[а-яё]*|"
     r"руководител[ьяю]|министр[а-яё]*|заместител[ьяю]|ректор|председатель|"
-    r"секретарь|специалист|ведущий\s+специалист|преподаватель[а-яё]*|"
+    r"секретарь|специалист|ведущий\s+специалист|научный\s+сотрудник|преподаватель[а-яё]*|"
     r"доцент[а-яё]*|профессор[а-яё]*|служащ(?:ий|ая)|генерал(?:-[а-яё]+)?|"
     r"полковник|подполковник|майор|капитан|старший\s+лейтенант|лейтенант)\b.*$",
     re.IGNORECASE,
@@ -322,7 +324,7 @@ _APPROVAL_ORG_RE = re.compile(
     r"^(?:министерств[оа]|минобороны|федеральн(?:ая|ое|ый)\b).*$", re.IGNORECASE,
 )
 _APPROVAL_DATE_RE = re.compile(
-    r"^(?:м\.?\s*п\.?\s*)?(?:«\s*\d{1,2}\s*»|\d{1,2})\s+\d{1,2}\s+\d{4}\s*г\.?$",
+    r"^(?:м\.?\s*п\.?\s*)?(?:«\s*\d{1,2}\s*»|\d{1,2})\s+(?:\d{1,2}|[а-яё]+)\s+\d{4}\s*г\.?$",
     re.IGNORECASE,
 )
 _IMPRINT_RE = re.compile(
@@ -734,6 +736,8 @@ def is_probable_title(s: str) -> bool:
         return False
     if s.strip(" .—–-").casefold() in _TITLE_BOILERPLATE:
         return False
+    if _SIGNER_POSITION_RE.match(s):
+        return False
     if (
         _TITLE_SENTENCE_START_RE.match(s)
         or "," in s
@@ -835,6 +839,7 @@ def _flatten_line(s: str) -> str:
             return ""
     s = _HEADER_RE.sub(r"\1", s) if _HEADER_RE.match(s) else s
     s = _QUOTE_RE.sub("", s)
+    s = re.sub(r"^\*\s+", "- ", s)
     s = _IMAGE_RE.sub(r"\1", s)
     s = _LINK_RE.sub(r"\1", s)
     s = _BOLD_RE.sub(lambda m: m.group(1) or m.group(2), s)

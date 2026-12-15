@@ -37,6 +37,8 @@ Mark the document title and every section/chapter heading with Markdown headings
 (# for the title, ## for sections, ### for subsections) — never leave a heading as
 a plain paragraph.
 Keep numbered and bulleted lists as Markdown lists.
+Preserve every original list item number and marker VERBATIM: never renumber,
+make numbering sequential, infer missing numbers or replace crossword clue numbers.
 Preserve tables as Markdown tables.
 When a table has many columns, read ALL columns — do not truncate to the first column.
 If a horizontal table is too wide to read in full, note: 'Table too wide, truncated at <column name>'.

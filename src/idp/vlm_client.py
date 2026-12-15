@@ -1188,7 +1188,7 @@ class VlmClient:
                             {"role": "system", "content": sys_prompt},
                             {"role": "user", "content": user_content},
                         ],
-                        "temperature": 0.1,
+                        "temperature": 0.0,
                         "max_tokens": token_budget,
                     }
 

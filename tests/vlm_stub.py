@@ -340,6 +340,7 @@ def make_handler(state: StubState):
                     "model": payload.get("model"),
                     "images": [image_hash(url) for url in images],
                     "max_tokens": payload.get("max_tokens"),
+                    "temperature": payload.get("temperature"),
                 })
 
             if state.fail_first > 0:

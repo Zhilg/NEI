@@ -624,3 +624,39 @@ def test_technical_document_number_sheet_and_unit_metadata_removed():
     for forbidden in ("ВА ВПВО", "Литера:", "Листов:", "11 каф.", "354 уч. взвод"):
         assert forbidden not in cleaned
     assert not has_blocking_issues(validate_document_text(cleaned))
+
+
+
+def test_scientific_signatures_legal_tails_and_markdown_bullets_removed():
+    raw = (
+        "1. Сведения не подлежат засекречиванию.\n\n"
+        "Заключение: материалы могут быть открыто опубликованы.\n\n"
+        "*   первый содержательный пункт;\n*   второй содержательный пункт.\n\n"
+        "Главный научный сотрудник  Кузнецов А.А.\n"
+        "Ведущий научный сотрудник  Парфенов Е.И.\n"
+        "Зарегистрировано в Минюсте РФ 30 июля 2002 г. Регистрационный N 3635\n"
+        "Российской Федерации\n« 19  » мая  2022 г."
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Заключение: материалы могут быть открыто опубликованы." in cleaned
+    assert "- первый содержательный пункт;" in cleaned
+    for forbidden in ("*", "Кузнецов", "Парфенов", "Минюсте", "Российской Федерации", "19"):
+        assert forbidden not in cleaned
+    assert extract_title("Главный научный сотрудник Кузнецов А.А.") is None
+    assert not has_blocking_issues(validate_document_text(cleaned))
+
+
+def test_legal_reference_to_handbook_is_not_content():
+    raw = (
+        "Постановление Правительства РФ\n\n"
+        "О размерах предельной величине базы за предыдущие периоды см. справку\n\n"
+        "1. Установить размер базы 718000 рублей."
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "см. справку" not in cleaned
+    assert "718000 рублей" in cleaned
+    assert "text.legal_annotation" in _codes(validate_document_text(raw))

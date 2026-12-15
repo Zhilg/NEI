@@ -58,6 +58,8 @@ def test_reconstruct_markdown_from_stub(tmp_path):
             settings.vl_endpoints = []
     # Маркеров <!-- page N --> больше нет — в корпусе только чистый текст.
     assert markdown.count("## Страница") == 3, "one section per page image"
+    temperatures = [request["temperature"] for request in server.state.requests if "temperature" in request]
+    assert temperatures and all(temperature == 0.0 for temperature in temperatures)
 
 
 def test_truncated_chunk_splits_into_single_pages(tmp_path):
