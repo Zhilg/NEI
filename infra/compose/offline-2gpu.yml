@@ -1,5 +1,5 @@
 # Дополнение к local.yml для офлайн-сервера с двумя GPU.
-# Модель не входит в переносной комплект и монтируется с transfer/models.
+# Рабочая модель Qwen4 монтируется из включённого transfer/models/qwen4_fp8.
 services:
   vllm-vl:
     deploy:

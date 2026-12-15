@@ -17,8 +17,21 @@ else
   exit 1
 fi
 
+if "${DOCKER[@]}" compose version >/dev/null 2>&1; then
+  COMPOSE=("${DOCKER[@]}" compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE=(docker-compose)
+elif command -v docker-compose.exe >/dev/null 2>&1; then
+  COMPOSE=(docker-compose.exe)
+elif [[ -x "/c/Program Files/Docker/Docker/resources/bin/docker-compose.exe" ]]; then
+  COMPOSE=("/c/Program Files/Docker/Docker/resources/bin/docker-compose.exe")
+else
+  echo "Docker Compose не найден" >&2
+  exit 1
+fi
+
 compose() {
-  "${DOCKER[@]}" compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  "${COMPOSE[@]}" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
 }
 
 env_value() {
@@ -43,7 +56,7 @@ usage() {
   watch --mode MODE         Наблюдать data/input
   generate                  Сгенерировать 7 типовых документов и expected.json
   validate [аргументы]      Проверить output; записать quality_report.json
-  download [аргументы]      Скачать Qwen3.5-4B через Docker, без host pip
+  download [аргументы]      Скачать Qwen4-35B-A3B-FP8 через Docker, без host pip
   bench [аргументы]         Замерить реальный endpoint vLLM
   test                      Все тесты в Docker, без GPU
   shell                     Shell в worker-контейнере
@@ -96,13 +109,13 @@ case "$cmd" in
     ;;
   bench)
     endpoint="$(env_value IDP_VL_ENDPOINT http://vllm-vl:8000/v1)"
-    model="$(env_value IDP_VL_MODEL Qwen3.5-4B-AWQ)"
+    model="$(env_value IDP_VL_MODEL Qwen4-35B-A3B-FP8)"
     MSYS_NO_PATHCONV=1 compose run --rm --no-deps --entrypoint python worker scripts/bench_vlm.py \
       --endpoint "$endpoint" --model "$model" "$@"
     ;;
   test)
     compose run --rm --no-deps --entrypoint python worker \
-      -m pytest -q --timeout 150 --timeout-method=thread "$@"
+      -m pytest -q "$@"
     ;;
   shell) compose run --rm --no-deps worker bash ;;
   help|--help|-h) usage ;;

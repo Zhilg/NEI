@@ -7,4 +7,4 @@ if [[ "${1:-qwen}" != "qwen" ]]; then
 fi
 
 exec ./run.sh download \
-  --repo cyankiwi/Qwen3.5-4B-AWQ-4bit --model-dir new_vl
+  --repo Qwen/Qwen4-35B-A3B-FP8 --model-dir qwen4_fp8

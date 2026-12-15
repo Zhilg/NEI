@@ -5,7 +5,7 @@ if [[ "${1:-qwen}" != "qwen" ]]; then
   echo "Использование: ./up [qwen]" >&2
   exit 1
 fi
-if [[ ! -f transfer/models/new_vl/config.json ]]; then
+if [[ ! -f transfer/models/qwen4_fp8/config.json ]]; then
   echo "Модель не установлена. Сначала выполните ./dl" >&2
   exit 1
 fi

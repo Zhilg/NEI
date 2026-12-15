@@ -1,49 +1,54 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# pack_offline.sh — готовит архив для переноса на сервер без интернета
-# Собирает: код, конфиги, скрипты запуска, докерфайлы, модель Qwen-3.8
+# Собрать офлайн-комплект из Git HEAD, Docker-образов и локальных весов Qwen4.
+# Скрипт ничего не скачивает: transfer/models/qwen4_fp8 должен уже существовать.
 
-OUT="idp_offline_$(date +%Y%m%d_%H%M%S).tar.gz"
-PACK_DIR="/tmp/kilo/idp_pack"
-rm -rf "$PACK_DIR"
-mkdir -p "$PACK_DIR"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUT="${1:-$ROOT/idp_offline_$(date +%Y%m%d_%H%M%S).tar.gz}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
-echo "==> Копируем исходный код и конфиги..."
-cp -a /workspace/app/README.md "$PACK_DIR/"
-cp -a /workspace/app/pyproject.toml "$PACK_DIR/"
-cp -a /workspace/app/src "$PACK_DIR/"
-cp -a /workspace/app/scripts "$PACK_DIR/"
-cp -a /workspace/app/infra "$PACK_DIR/"
-cp -a /workspace/app/docs "$PACK_DIR/"
-cp -a /workspace/app/tests "$PACK_DIR/"
-cp -a /workspace/app/.env.example "$PACK_DIR/"
-cp -a /workspace/app/.env.qwen "$PACK_DIR/"
-cp -a /workspace/app/.env.xiaomi "$PACK_DIR/"
-
-echo "==> Копируем скрипты запуска..."
-for f in up down go web dl logs ps status run.sh; do
-  cp -a "/workspace/app/$f" "$PACK_DIR/"
-done
-
-echo "==> Скачиваем модель Qwen-3.8-AWQ (если ещё нет)..."
-MODEL_DIR="transfer/models/new_vl"
-mkdir -p "$MODEL_DIR"
-if [ -z "$(ls -A "$MODEL_DIR" 2>/dev/null)" ]; then
-  python3 /workspace/app/scripts/download_vl_model.py \
-    --repo mattbucci/Qwen3.8-27B-AWQ \
-    --model-dir new_vl \
-    || echo "ВНИМАНИЕ: не удалось скачать модель — качайте вручную на сервере с интернетом и положите в transfer/models/new_vl/"
+if command -v docker >/dev/null 2>&1; then
+  DOCKER=(docker)
+elif command -v docker.exe >/dev/null 2>&1; then
+  DOCKER=(docker.exe)
+elif [[ -x "/c/Program Files/Docker/Docker/resources/bin/docker.exe" ]]; then
+  DOCKER=("/c/Program Files/Docker/Docker/resources/bin/docker.exe")
+else
+  echo "Docker не найден" >&2
+  exit 1
 fi
-# Копируем скачанную модель в паковку
-cp -a /workspace/app/transfer "$PACK_DIR/" 2>/dev/null || true
 
-echo "==> Создаём архив..."
-tar czf "/workspace/app/$OUT" -C "$PACK_DIR" .
-echo "Готово: /workspace/app/$OUT"
-echo ""
-echo "На сервере без интернета:"
-echo "  tar xzf $OUT"
-echo "  ./dl qwen          # только если модель не скачалась (нужен интернет один раз)"
-echo "  ./up qwen          # поднимает стек (нужен Docker + GPU)"
-echo "  ./go --force       # обработать файлы"
+"${DOCKER[@]}" image inspect local/idp-app:latest local/vllm-vl:latest >/dev/null
+if [[ ! -f "$ROOT/transfer/models/qwen4_fp8/config.json" ]]; then
+  echo "Не найдена локальная модель: $ROOT/transfer/models/qwen4_fp8/config.json" >&2
+  exit 1
+fi
+
+echo "==> Код из $(git -C "$ROOT" rev-parse --short HEAD)..."
+git -C "$ROOT" archive HEAD | tar -x -C "$WORK"
+git -C "$ROOT" rev-parse HEAD > "$WORK/COMMIT.txt"
+mkdir -p "$WORK/images" "$WORK/data/input" "$WORK/data/output" \
+  "$WORK/transfer/models"
+
+echo "==> Локальные веса Qwen4, без кэшей загрузки..."
+cp -a "$ROOT/transfer/models/qwen4_fp8" "$WORK/transfer/models/"
+rm -rf "$WORK/transfer/models/qwen4_fp8/.cache" \
+  "$WORK/transfer/models/qwen4_fp8/hf-cache"
+
+echo "==> Docker-образы; части по 3500 MiB..."
+"${DOCKER[@]}" save local/idp-app:latest local/vllm-vl:latest \
+  | gzip -1 | split -d -a 2 -b 3500m - "$WORK/images/nei-images.tar.gz.part-"
+
+echo "==> Проверка gzip и SHA-256..."
+cat "$WORK"/images/nei-images.tar.gz.part-* | gzip -t
+(
+  cd "$WORK/images"
+  sha256sum nei-images.tar.gz.part-* > SHA256SUMS
+)
+
+mkdir -p "$(dirname "$OUT")"
+echo "==> Итоговый архив: $OUT"
+tar -czf "$OUT" -C "$WORK" .
+echo "Готово. Инструкция: docs/OFFLINE_2GPU.md"

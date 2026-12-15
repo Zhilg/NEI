@@ -1,13 +1,13 @@
 # Офлайн-запуск на двух GPU
 
-Переносной комплект содержит код и Docker-образы `local/idp-app:latest` и `local/vllm-vl:latest` с поддержкой Qwen4. Веса модели не входят в комплект: существующая на офлайн-сервере модель должна находиться в `transfer/models/qwen4_fp8`. При другом каталоге измените `IDP_VL_MODEL_DIR` в `config/offline-2gpu.conf`.
+Переносной комплект содержит код, Docker-образы `local/idp-app:latest` и `local/vllm-vl:latest` с поддержкой Qwen4, а также рабочие веса `Qwen/Qwen4-35B-A3B-FP8` в `transfer/models/qwen4_fp8`. Кэши загрузки не нужны и не переносятся. При другом каталоге на целевом сервере измените `IDP_VL_MODEL_DIR` в `config/offline-2gpu.conf`.
 
 ## Требования
 
 - Linux с Docker и NVIDIA Container Toolkit;
-- две GPU, по умолчанию `0` и `1`;
+- **две GPU по 40 GB**, по умолчанию `0` и `1`;
 - Docker Compose;
-- официальная `Qwen/Qwen4-35B-A3B-FP8`, served name `Qwen4-35B-A3B-FP8`, в `transfer/models/qwen4_fp8`.
+- официальная `Qwen/Qwen4-35B-A3B-FP8`, served name `Qwen4-35B-A3B-FP8`, уже включена в `transfer/models/qwen4_fp8`.
 
 Режим `VLLM_ENABLE_CUDA_COMPATIBILITY` отключён. Обе GPU используются одним vLLM с `--tensor-parallel-size 2`.
 
@@ -19,8 +19,10 @@
 # Загрузка образов без интернета; части по 3500 MiB совместимы с FAT32
 cat images/nei-images.tar.gz.part-* | gzip -dc | docker load
 
-# Каталоги входа/выхода (модель уже должна быть на сервере)
-mkdir -p data/input data/output transfer/models/qwen4_fp8
+# Каталоги входа/выхода и проверка включённых в комплект весов
+mkdir -p data/input data/output
+test -f transfer/models/qwen4_fp8/config.json
+test -f transfer/models/qwen4_fp8/tiktoken.model
 
 # Проверка конфигурации: две GPU, tensor parallel 2, compatibility=0
 docker compose \

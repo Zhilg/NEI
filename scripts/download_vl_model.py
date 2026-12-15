@@ -1,7 +1,7 @@
 """Download the VL model used by the vllm-vl services.
 
-Default: Qwen3.5-4B AWQ 4-bit for one RTX 5070 12 GB
-(``transfer/models/new_vl``).
+Default: Qwen4-35B-A3B FP8 for A100/H100 or two offline GPUs
+(``transfer/models/qwen4_fp8``). RTX 5070 12 GB is insufficient.
 
 Run through Docker so no Python packages are installed on the host:
 
@@ -18,7 +18,7 @@ from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "true")
 
-DEFAULT_REPO_ID = "cyankiwi/Qwen3.5-4B-AWQ-4bit"
+DEFAULT_REPO_ID = "Qwen/Qwen4-35B-A3B-FP8"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
@@ -30,7 +30,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=DEFAULT_REPO_ID, help=f"HuggingFace repo (default: {DEFAULT_REPO_ID})")
-    parser.add_argument("--model-dir", default="new_vl", help="subfolder of transfer/models (default: new_vl)")
+    parser.add_argument("--model-dir", default="qwen4_fp8", help="subfolder of transfer/models (default: qwen4_fp8)")
     args = parser.parse_args()
 
     if Path(args.model_dir).name != args.model_dir or args.model_dir in {".", ".."}:
@@ -61,9 +61,12 @@ def main() -> int:
 
     # huggingface_hub may return an existing/incomplete local_dir after HTTP
     # errors. Never report that fallback as a successful model installation.
-    required = [model_dir / "config.json", model_dir / "tokenizer.json"]
+    required = [model_dir / "config.json"]
     weights = list(model_dir.glob("*.safetensors"))
     missing = [path.name for path in required if not path.is_file()]
+    # Qwen4 uses tiktoken.model; earlier Qwen releases use tokenizer.json.
+    if not any((model_dir / name).is_file() for name in ("tokenizer.json", "tiktoken.model")):
+        missing.append("tokenizer.json or tiktoken.model")
     if missing or not weights:
         details = missing + ([] if weights else ["*.safetensors"])
         raise SystemExit(

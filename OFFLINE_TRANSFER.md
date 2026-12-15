@@ -1,60 +1,72 @@
-# IDP — перенос на сервер без интернета
+# NEI — перенос на офлайн-сервер без интернета
 
-## Что в архиве
-- `src/idp/` — весь Python-код конвейера
-- `infra/compose/local.yml` — Docker Compose (только vLLM, без SGLang)
-- `infra/dockerfiles/vllm-vl/Dockerfile` — образ vLLM VL
-- `scripts/download_vl_model.py` — скачка модели
-- `up`, `down`, `go`, `web`, `dl`, `logs`, `ps`, `status` — короткие команды запуска
-- `.env.qwen`, `.env.xiaomi` — конфиги под каждую модель
-- `tests/vlm_stub.py` — стаб для тестов без GPU
+Актуальный переносимый комплект рассчитан на **две GPU по 40 GB** и содержит код из Git, Docker-образы `local/idp-app:latest` и `local/vllm-vl:latest`, рабочие веса Qwen4, конфигурацию, тесты, инструкции и все input/output прогона 50 файлов.
 
-## Что нужно на целевом сервере
-1. Docker + NVIDIA Container Toolkit (для GPU)
-2. Папка `data/input/` с файлами для обработки
-3. Модель в `transfer/models/new_vl/` (скачайте один раз на машине с интернетом через `./dl qwen`)
+Подробная инструкция по загрузке и запуску: `docs/OFFLINE_2GPU.md`.
 
-## Порядок действий
-```bash
-# На машине с интернетом:
-./pack_offline.sh        # создаёт idp_offline_YYYYMMDD_HHMMSS.tar.gz
+## Что должно быть на целевом сервере
 
-# Перенести архив на сервер (флеш-накопитель, scp, и т.д.)
-scp idp_offline_*.tar.gz user@server:~/
+1. Linux, Docker, Docker Compose и NVIDIA Container Toolkit.
+2. **Две GPU по 40 GB**; по умолчанию используются индексы `0` и `1`, tensor parallel 2.
+3. Официальная `Qwen/Qwen4-35B-A3B-FP8` уже находится в комплекте: `transfer/models/qwen4_fp8`.
+4. Каталог `data/input` с исходными документами.
 
-# На сервере:
-tar xzf idp_offline_*.tar.gz
-cd <распакованная папка>
+Режим обратной совместимости CUDA отключён. Интернет для загрузки образов и запуска не требуется.
 
-# Если модель не вошла в архив (крупная), скачать отдельно и положить в transfer/models/new_vl/
-./dl qwen
+## Структура комплекта
 
-# Поднять стек
-./up qwen
-
-# Проверить
-./status
-
-# Обработать файлы
-./go --force
-
-# Веб-интерфейс
-./web qwen
+```text
+NEI-offline-2gpu/
+├── images/
+│   ├── nei-images.tar.gz.part-00  # части по 3500 MiB для FAT32
+│   ├── nei-images.tar.gz.part-01
+│   └── SHA256SUMS
+├── src/ scripts/ tests/ infra/ config/ docs/
+├── data/input/ data/output/       # входы и результаты прогонов
+├── transfer/models/qwen4_fp8/     # рабочие веса Qwen4, около 57 ГБ
+├── COMMIT.txt
+└── docs/OFFLINE_2GPU.md
 ```
 
-## Команды
-| Команда | Что делает |
-|---------|------------|
-| `./up qwen` | Переключиться на Qwen-3.8 и поднять стек |
-| `./up xiaomi` | Переключиться на Xiaomi-OCR-0.8 и поднять стек |
-| `./down` | Остановить все контейнеры |
-| `./go [--force]` | Обработать файлы из `data/input/` |
-| `./web [qwen\|xiaomi]` | Веб-интерфейс на `http://localhost:18067` |
-| `./dl qwen` | Скачать модель (нужен интернет) |
-| `./status` | Проверить, что vLLM и модель работают |
-| `./logs` | Логи воркера |
-| `./ps` | Статус контейнеров |
+Количество частей образа определяется их фактическим размером; `part-02` и следующие создаются при необходимости.
 
-## Требования к железу
-- Qwen-3.8 27B: ~24 GB VRAM (GPU'architecture Ampere+, SM 8.0+)
-- Xiaomi-OCR-0.8: ~4-6 GB VRAM
+## Быстрый запуск
+
+Выполнять из корня комплекта:
+
+```bash
+# Проверка частей и загрузка двух образов
+(cd images && sha256sum -c SHA256SUMS)
+cat images/nei-images.tar.gz.part-* | gzip -t
+cat images/nei-images.tar.gz.part-* | gzip -dc | docker load
+
+# Проверить включённые в комплект веса
+test -f transfer/models/qwen4_fp8/config.json
+test -f transfer/models/qwen4_fp8/tiktoken.model
+
+# Проверка Compose и запуск обеих GPU
+export DC='docker compose -f infra/compose/local.yml -f infra/compose/offline-2gpu.yml --env-file config/offline-2gpu.conf'
+$DC config --quiet
+$DC up -d
+
+# Однократный прогон вместо watch
+$DC run --rm --no-deps worker idp --mode all
+
+# Только TXT / только JSON / независимая проверка
+$DC run --rm --no-deps worker idp --mode text
+$DC run --rm --no-deps worker idp --mode entities
+$DC run --rm --no-deps --entrypoint python worker \
+  scripts/validate_results.py --output /output --input /input --mode all
+```
+
+Результаты появляются в `data/output/txts`, `data/output/entities`, `data/output/results.jsonl` и `data/output/quality_report.json`.
+
+## Повторная сборка комплекта на машине с Docker
+
+```bash
+docker build -t local/idp-app:latest .
+docker build -t local/vllm-vl:latest -f infra/dockerfiles/vllm-vl/Dockerfile .
+./pack_offline.sh /путь/к/idp_offline.tar.gz
+```
+
+`pack_offline.sh` использует `git archive HEAD`, экспортирует оба образа, делит их на части по 3 500 MiB, проверяет gzip и создаёт SHA-256. Скрипт копирует локальные веса из `transfer/models/qwen4_fp8`, но ничего не скачивает. Для незафиксированных изменений сначала создайте коммит.
