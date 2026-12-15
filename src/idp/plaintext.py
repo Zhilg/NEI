@@ -97,11 +97,13 @@ _CHAPTER_START_RE = re.compile(
 # содержимого текста нет, выкидываем; «[HANDWRITTEN: 17]» — распаковываем,
 # внутри текст.
 _IMAGE_ANN_LINE_RE = re.compile(r"^\[Image:[^\]\n]*\]\s*$", re.IGNORECASE)
-_IMAGE_ANN_INLINE_RE = re.compile(r"\[Image:[^\]\n]*\]", re.IGNORECASE)
+_IMAGE_ANN_INLINE_RE = re.compile(r"\[Image:[^\]\n]*(?:\]|$)", re.IGNORECASE | re.MULTILINE)
 _ORPHAN_IMAGE_SUFFIX_RE = re.compile(
     r"^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", re.IGNORECASE,
 )
-_HANDWRITTEN_RE = re.compile(r"\[HANDWRITTEN:\s*([^\]\n]*)\]", re.IGNORECASE)
+_HANDWRITTEN_RE = re.compile(
+    r"\[HANDWRITTEN:\s*([^\]\n]*)(?:\]|$)", re.IGNORECASE | re.MULTILINE,
+)
 # Правовые БД: шапки/колонтитулы КонсультантПлюс и Гарант.
 # Межстрочные ссылки КонсультантПлюс не относятся к тексту закона. Inline-
 # варианты вырезаются отдельно, без удаления окружающих статей и предложений.

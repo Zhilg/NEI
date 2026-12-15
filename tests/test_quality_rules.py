@@ -419,3 +419,30 @@ def test_grounded_but_nonverbatim_value_is_warning_not_blocking_error():
     mismatch = next(issue for issue in issues if issue["code"] == "entity.value_not_in_evidence")
     assert mismatch["severity"] == "warning"
     assert not has_blocking_issues(issues)
+
+
+def test_unclosed_image_annotation_is_removed_without_losing_following_text():
+    raw = (
+        "Заголовок документа\n\n"
+        "Первый содержательный абзац.\n"
+        "[Image: drawing: незавершённое описание | bbox: 10 20 30 40\n"
+        "Следующий содержательный абзац сохраняется."
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "[Image:" not in cleaned
+    assert "bbox" not in cleaned
+    assert "Первый содержательный абзац." in cleaned
+    assert "Следующий содержательный абзац сохраняется." in cleaned
+    assert "text.image_annotation" not in _codes(validate_document_text(cleaned))
+
+
+def test_unclosed_handwritten_annotation_keeps_its_text():
+    raw = "Заголовок документа\n\nЗначение [HANDWRITTEN: 5000\nрублей указано в тексте."
+
+    cleaned = to_plain_text(raw)
+
+    assert "[HANDWRITTEN:" not in cleaned
+    assert "5000" in cleaned
+    assert "рублей указано в тексте." in cleaned
