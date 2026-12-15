@@ -42,6 +42,7 @@ from idp.plaintext import (
     is_generic_section_heading,
     merge_parts,
     plan_merge,
+    reduce_standalone_title_page,
     to_plain_text,
 )
 from idp.quality import (
@@ -618,6 +619,9 @@ class Worker:
                 clean_text = to_plain_text(raw_text)
                 doc_page = int(raw_doc.get("page", 1) or 1)
                 title_info = await self._title_for_document(raw_text)
+                clean_text = reduce_standalone_title_page(
+                    clean_text, str(title_info.get("title") or ""),
+                )
                 clean_text = ensure_title_in_text(clean_text, str(title_info.get("title") or ""))
                 doc = dict(raw_doc)
                 doc.update({
@@ -651,6 +655,9 @@ class Worker:
                                 "evidence": str(printed_title["evidence"]),
                                 "method": "vlm",
                             }
+                            clean_text = reduce_standalone_title_page(
+                                clean_text, str(title_info.get("title") or ""),
+                            )
                             clean_text = ensure_title_in_text(clean_text, str(title_info.get("title") or ""))
                             doc["text"] = clean_text
                             doc.update(title_info)

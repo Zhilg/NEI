@@ -289,8 +289,12 @@ _TECHNICAL_TITLE_INFO_RE = re.compile(r"^title\s+block\s+information\s*:?$", re.
 _TECHNICAL_DOCUMENT_METADATA_RE = re.compile(
     r"^(?:[A-ZА-ЯЁ0-9 .]*\d[A-ZА-ЯЁ0-9 .-]*\s+Э\d|"
     r"(?:литера|лист|листов)\s*:.*|"
-    r"\d+\s+уч\.\s*взвод)$",
+    r"литера\s+масса\s+масштаб|лист\s+листов\s+\d+|"
+    r"\d+\s+(?:уч\.\s*взвод|каф\.?))$",
     re.IGNORECASE,
+)
+_TECHNICAL_STAMP_TABLE_RE = re.compile(
+    r"^\s*\|?\s*литера(?:\s*\|\s*|\s+)масса", re.IGNORECASE | re.MULTILINE,
 )
 _TECHNICAL_TITLE_STAMP_RE = re.compile(
     r"^(?:изм\s+лист\s+№\s*докум\.?\s+подп\.?\s+дата|"
@@ -317,7 +321,7 @@ _EXPERT_POSITION_FRAGMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _HANDWRITTEN_SIGNATURE_LINE_RE = re.compile(
-    r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|\[signatures?\]|signature\b|кэр\s*=)\s*.*$",
+    r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|\[signatures?\]|signature\b|кэр\b)\s*.*$",
     re.IGNORECASE,
 )
 _APPROVAL_ORG_RE = re.compile(
@@ -887,6 +891,36 @@ def _strip_repeated_trailing_parentheticals(text: str) -> str:
     return "\n\n".join(paragraphs[:-count]).strip()
 
 
+_THESIS_KIND_RE = re.compile(
+    r"^(?:магистерская\s+диссертация|докторская\s+диссертация|"
+    r"кандидатская\s+диссертация|научно-квалификационная\s+работа)$",
+    re.IGNORECASE,
+)
+
+
+def reduce_standalone_title_page(text: str, title: str) -> str:
+    """Оставить на отдельном титульном листе только вид работы и её название.
+
+    Полные диссертации и документы без подтверждённого VLM названия не режем.
+    Ограничение по размеру отличает один скан титула от начала большой книги.
+    """
+    if len(text) > 5000 or not title.strip():
+        return text
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text.strip()) if part.strip()]
+    if not any(_THESIS_KIND_RE.fullmatch(part) for part in paragraphs):
+        return text
+    normalize = lambda value: " ".join(value.split()).casefold()
+    normalized_title = normalize(title)
+    title_parts = [part for part in paragraphs if normalized_title in normalize(part)]
+    if not title_parts:
+        return text
+    kept = [
+        part for part in paragraphs
+        if _THESIS_KIND_RE.fullmatch(part) or normalized_title in normalize(part)
+    ]
+    return "\n\n".join(kept)
+
+
 def ensure_title_in_text(text: str, title: str) -> str:
     """Keep a source-grounded printed title in the content-only TXT."""
     clean_title = to_plain_text(title).strip()
@@ -938,6 +972,7 @@ def _to_plain_text_once(text: str) -> str:
     in_code_fence = False
     skip_revision_number = False
     head_lines = 0  # содержательные строки сверху (УДК и титульная шапка)
+    has_technical_stamp = bool(_TECHNICAL_STAMP_TABLE_RE.search(text))
     for raw in text.split("\n"):
         s = raw.strip()
         if skip_revision_number:
@@ -964,6 +999,8 @@ def _to_plain_text_once(text: str) -> str:
             continue
         if not in_code_fence and head_lines < 30 and _TECHNICAL_DOCUMENT_METADATA_RE.match(semantic):
             continue
+        if has_technical_stamp and head_lines < 30 and re.fullmatch(r"[A-ZА-ЯЁ]", semantic):
+            continue  # значение «Литера» из разобранной таблицы технического штампа
         if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_STAMP_RE.match(semantic):
             continue
         if not in_code_fence and head_lines < 30 and _MAIN_TITLE_BLOCK_RE.match(semantic):

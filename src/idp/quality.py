@@ -135,7 +135,7 @@ def validate_document_text(text: str, *, location: str = "text") -> list[dict]:
         ("text.image_annotation", r"\[(?:Image|HANDWRITTEN):|\[Signatures?\]|^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", "Служебная VLM-аннотация"),
         ("text.blank_form", r"_{3,}|\\{8,}|«\s*»\s*\d{2,4}\s*г\.?", "Незаполненное поле или пустая дата бланка"),
         ("text.form_hint", r"\(\s*(?:наименование\s+[^)\n]+|данные\s+об\s+объеме\s+использования)\s*\)", "Подсказка незаполненного поля бланка"),
-        ("text.title_block", r"^(?:Title\s+Block\s+Information|Main\s+Title|Document\s+Number|Sheet\s+Info)\s*:|^(?:Изм\s+Лист\s+№\s*докум\.?|Разраб\.?|Пров\.?|Утв\.?)\s|^(?:Литера|Лист|Листов)\s*:|^\d+\s+уч\.\s*взвод$|^[A-ZА-ЯЁ0-9 .]*\d[A-ZА-ЯЁ0-9 .-]*\s+Э\d$", "Служебные поля штампа технического документа"),
+        ("text.title_block", r"^(?:Title\s+Block\s+Information|Main\s+Title|Document\s+Number|Sheet\s+Info)\s*:|^(?:Изм\s+Лист\s+№\s*докум\.?|Разраб\.?|Пров\.?|Утв\.?)\s|^(?:Литера|Лист|Листов)\s*:|^Литера\s+Масса\s+Масштаб$|^Лист\s+Листов\s+\d+$|^\d+\s+(?:уч\.\s*взвод|каф\.?)$|^[A-ZА-ЯЁ0-9 .]*\d[A-ZА-ЯЁ0-9 .-]*\s+Э\d$", "Служебные поля штампа технического документа"),
         ("text.broken_font", r"[\u0180-\u02af]", "Символы сломанного шрифта или OCR-абракадабра"),
     )
     for code, pattern, message in patterns:

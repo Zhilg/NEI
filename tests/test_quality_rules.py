@@ -3,7 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from idp.plaintext import ensure_title_in_text, extract_title, to_plain_text
+from idp.plaintext import (
+    ensure_title_in_text,
+    extract_title,
+    reduce_standalone_title_page,
+    to_plain_text,
+)
 from idp.quality import (
     has_blocking_issues,
     validate_document_text,
@@ -571,6 +576,7 @@ def test_unfilled_form_fields_and_signature_annotations_are_removed():
         "использовано с « » 20 г. в учебном процессе "
         "(данные об объеме использования)\n\n"
         "В соответствии с описанием рационализаторского предложения.\n\n"
+        "кэр А.В. Кирichenko кэр Д.А. Волочин\n\n"
         "кэр = В. Кириченко кэр = Д. Дорожин\n\n"
         "«_» __________ 20_ г.\n\n[Signatures] А. Наборов"
     )
@@ -615,16 +621,35 @@ def test_technical_document_number_sheet_and_unit_metadata_removed():
     raw = (
         "Приложение Б\n\nВА ВПВО ВС РФ.11.05.0211.268 Э2\n\n"
         "Система АПЧМ СОЦ Схема электрическая функциональная\n\n"
-        "Литера: У Лист: 1 Листов: 1 11 каф.\n354 уч. взвод"
+        "Литера: У Лист: 1 Листов: 1 11 каф.\n354 уч. взвод\n\n"
+        "| Литера | Масса | Масштаб |\n| У | | |\n| Лист | Листов | 1 |"
     )
 
     cleaned = to_plain_text(raw)
 
     assert "Система АПЧМ СОЦ Схема электрическая функциональная" in cleaned
-    for forbidden in ("ВА ВПВО", "Литера:", "Листов:", "11 каф.", "354 уч. взвод"):
+    for forbidden in ("ВА ВПВО", "Литера", "Листов", "Масса", "11 каф.", "354 уч. взвод"):
         assert forbidden not in cleaned
+    assert "\nУ\n" not in f"\n{cleaned}\n"
     assert not has_blocking_issues(validate_document_text(cleaned))
 
+
+
+def test_standalone_thesis_title_page_keeps_only_kind_and_printed_title():
+    raw = (
+        "Военный университет имени князя Александра Невского\n\n"
+        "Факультет: № 4\nДопускаю к защите\nС.САКУН\n\n"
+        "МАГИСТЕРСКАЯ ДИССЕРТАЦИЯ\n\n"
+        "ФОРМИРОВАНИЕ АВТОРИТЕТА КОМАНДИРА СОЕДИНЕНИЯ\n\n"
+        "Слушатель 2 курса майор ДИДЕНКО Денис Александрович\n"
+        "Москва 2023 г."
+    )
+    title = "ФОРМИРОВАНИЕ АВТОРИТЕТА КОМАНДИРА СОЕДИНЕНИЯ"
+
+    cleaned = reduce_standalone_title_page(to_plain_text(raw), title)
+
+    assert cleaned == "МАГИСТЕРСКАЯ ДИССЕРТАЦИЯ\n\n" + title
+    assert not has_blocking_issues(validate_document_text(cleaned))
 
 
 def test_scientific_signatures_legal_tails_and_markdown_bullets_removed():
