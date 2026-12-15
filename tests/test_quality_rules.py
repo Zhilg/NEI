@@ -542,6 +542,7 @@ def test_title_block_metadata_removed_but_printed_titles_kept():
     assert "Схема электрическая функциональная" in cleaned
     for forbidden in ("Title Block", "Main Title", "Document Number", "Разраб.", "Пров.", "Утв."):
         assert forbidden not in cleaned
+    assert "text.title_block" in _codes(validate_document_text(raw))
     assert not has_blocking_issues(validate_document_text(cleaned))
 
 

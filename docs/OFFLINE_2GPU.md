@@ -20,10 +20,11 @@
 gzip -t images/nei-images.tar.gz
 gzip -dc images/nei-images.tar.gz | docker load
 
-# Каталоги входа/выхода и проверка включённых в комплект весов
+# Каталоги входа/выхода и полная проверка включённых весов
 mkdir -p data/input data/output
 test -f transfer/models/qwen4_fp8/config.json
 test -f transfer/models/qwen4_fp8/tiktoken.model
+(cd transfer/models/qwen4_fp8 && sha256sum -c SHA256SUMS)
 
 # Проверка конфигурации: две GPU, tensor parallel 2, compatibility=0
 docker compose \

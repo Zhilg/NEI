@@ -42,9 +42,10 @@ NEI-offline-2gpu/
 gzip -t images/nei-images.tar.gz
 gzip -dc images/nei-images.tar.gz | docker load
 
-# Проверить включённые в комплект веса
+# Полностью проверить включённые в комплект веса
 test -f transfer/models/qwen4_fp8/config.json
 test -f transfer/models/qwen4_fp8/tiktoken.model
+(cd transfer/models/qwen4_fp8 && sha256sum -c SHA256SUMS)
 
 # Проверка Compose и запуск обеих GPU
 export DC='docker compose -f infra/compose/local.yml -f infra/compose/offline-2gpu.yml --env-file config/offline-2gpu.conf'
