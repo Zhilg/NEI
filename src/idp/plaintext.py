@@ -284,6 +284,12 @@ _EMPTY_FORM_DATE_FRAGMENT_RE = re.compile(
     r"(?:\bс\s+)?«\s*»\s*\d{2,4}\s*г\.?[ \t]*", re.IGNORECASE,
 )
 _TECHNICAL_TITLE_INFO_RE = re.compile(r"^title\s+block\s+information\s*:?$", re.IGNORECASE)
+_TECHNICAL_DOCUMENT_METADATA_RE = re.compile(
+    r"^(?:[A-ZА-ЯЁ0-9 .]*\d[A-ZА-ЯЁ0-9 .-]*\s+Э\d|"
+    r"(?:литера|лист|листов)\s*:.*|"
+    r"\d+\s+уч\.\s*взвод)$",
+    re.IGNORECASE,
+)
 _TECHNICAL_TITLE_STAMP_RE = re.compile(
     r"^(?:изм\s+лист\s+№\s*докум\.?\s+подп\.?\s+дата|"
     r"(?:разраб\.?|пров\.?|утв\.?)\s+\S+.*)$",
@@ -773,6 +779,10 @@ def extract_title(text: str, max_scan: int = 12) -> str | None:
         scanned += 1
         if scanned > max_scan:
             break
+        if _MAIN_TITLE_BLOCK_RE.match(s):
+            match = _TITLE_BLOCK_FIELD_RES["title"].search(s)
+            if match and is_probable_title(match.group(1).strip()):
+                return match.group(1).strip()
         if not 3 <= len(s) <= 120:
             continue
         if re.search(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b", s, re.IGNORECASE):
@@ -883,8 +893,8 @@ def ensure_title_in_text(text: str, title: str) -> str:
     return f"{clean_title}\n\n{text}".strip()
 
 
-def to_plain_text(text: str) -> str:
-    """Привести markdown/HTML-мусор к чистому plain text."""
+def _to_plain_text_once(text: str) -> str:
+    """Один проход приведения markdown/HTML-мусора к plain text."""
     if not text:
         return ""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -946,6 +956,8 @@ def to_plain_text(text: str) -> str:
             continue
         semantic = _flatten_line(s)
         if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_INFO_RE.match(semantic):
+            continue
+        if not in_code_fence and head_lines < 30 and _TECHNICAL_DOCUMENT_METADATA_RE.match(semantic):
             continue
         if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_STAMP_RE.match(semantic):
             continue
@@ -1034,6 +1046,16 @@ def to_plain_text(text: str) -> str:
             final.append("")
             blank = True
     return _strip_repeated_trailing_parentheticals("\n".join(final).strip("\n"))
+
+
+def to_plain_text(text: str) -> str:
+    """Нормализовать текст повторно, пока не проявятся скрытые OCR-формы.
+
+    Первый reflow может склеить разрозненные символы в длинное пустое поле
+    либо обнажить подписную строку. Второй проход удаляет такой результат;
+    ограничение двумя проходами исключает рекурсию и нестабильные циклы.
+    """
+    return _to_plain_text_once(_to_plain_text_once(text))
 
 
 def _first_nonempty_line(text: str) -> str:

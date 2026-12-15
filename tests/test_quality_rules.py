@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from idp.plaintext import ensure_title_in_text, to_plain_text
+from idp.plaintext import ensure_title_in_text, extract_title, to_plain_text
 from idp.quality import (
     has_blocking_issues,
     validate_document_text,
@@ -592,3 +592,35 @@ def test_crossword_section_label_is_not_document_title():
     )
     assert "title.section_label" in _codes(issues)
     assert has_blocking_issues(issues)
+
+
+
+def test_main_title_raw_source_is_title_fallback():
+    raw = (
+        "Title Block Information:\n"
+        "Main Title: Система АПЧМ СОЦ Subtitle: Схема электрическая функциональная "
+        "Document Number: ВА ВПВО ВС РФ.11.05.0211.268 Э2 "
+        "Department: 11 каф. 354 уч. взвод Sheet Info: Лист 1, Листов 1"
+    )
+
+    assert extract_title(raw) == "Система АПЧМ СОЦ"
+    cleaned = to_plain_text(raw)
+    assert "Система АПЧМ СОЦ" in cleaned
+    assert "Схема электрическая функциональная" in cleaned
+    assert "Document Number" not in cleaned
+    assert to_plain_text(cleaned) == cleaned
+
+
+def test_technical_document_number_sheet_and_unit_metadata_removed():
+    raw = (
+        "Приложение Б\n\nВА ВПВО ВС РФ.11.05.0211.268 Э2\n\n"
+        "Система АПЧМ СОЦ Схема электрическая функциональная\n\n"
+        "Литера: У Лист: 1 Листов: 1 11 каф.\n354 уч. взвод"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Система АПЧМ СОЦ Схема электрическая функциональная" in cleaned
+    for forbidden in ("ВА ВПВО", "Литера:", "Листов:", "11 каф.", "354 уч. взвод"):
+        assert forbidden not in cleaned
+    assert not has_blocking_issues(validate_document_text(cleaned))
