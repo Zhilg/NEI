@@ -265,6 +265,15 @@ _SIGNATURE_LINE_RE = re.compile(
 _COMMITTEE_SIGNATURE_RE = re.compile(
     r"^(?:председатель|члены)\s+комиссии\b.*$", re.IGNORECASE,
 )
+_SIGNATURE_FORM_LINE_RE = re.compile(
+    r"^(?:председатель|члены)\s+комиссии\b.*(?:подпись|подписи|фамилия).*$",
+    re.IGNORECASE,
+)
+_FORM_SIGNATURE_RE = re.compile(
+    r"^(?:с\s+началом\b.*ознакомлены:?|\(?подписи,\s*фамилии.*)$", re.IGNORECASE,
+)
+_BLANK_FORM_DATE_RE = re.compile(r"^«\s*»\s*\d{2,4}\s*г\.?$", re.IGNORECASE)
+_FORM_IMPRINT_RE = re.compile(r"^приложение\s+№\s*\d+\s+к\s+инструкции\b.*$", re.IGNORECASE)
 _HANDWRITTEN_SIGNATURE_LINE_RE = re.compile(
     r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|signature\b)\s*.*$",
     re.IGNORECASE,
@@ -384,6 +393,8 @@ def _strip_service_requisites(text: str) -> str:
         is_tail = index >= tail_start
         if _IMPRINT_RE.match(stripped) and (is_head or is_tail):
             remove.add(index)
+        if _SIGNATURE_FORM_LINE_RE.match(stripped):
+            remove.add(index)
         if not is_head:
             continue
         if (
@@ -459,6 +470,9 @@ def _strip_service_requisites(text: str) -> str:
             or _HANDWRITTEN_SIGNATURE_LINE_RE.match(stripped)
             or _APPROVAL_DATE_RE.match(stripped)
             or re.fullmatch(r"г\.?\s*п\.?", stripped, re.IGNORECASE)
+            or _FORM_SIGNATURE_RE.match(stripped)
+            or _BLANK_FORM_DATE_RE.match(stripped)
+            or _FORM_IMPRINT_RE.match(stripped)
         ):
             remove.add(index)
         elif _SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140:
