@@ -117,4 +117,13 @@ $DC run --rm --no-deps --entrypoint python worker \
 $DC run --rm --no-deps worker idp --mode all
 ```
 
-Флешка `E:\NEI-offline-2gpu\data\test_run_50` содержит те же 50 PDF в `input`, проверенные результаты в `output_all`, `manifest.json`, журналы и списки SHA-256. Локальная проверка после переноса: `INPUT_OK sources=50 bytes=2951556 pages=93`, `OUTPUT_OK sources=50 txt=50 json=50 errors=0 warnings=44`. Промежуточная копия результатов сохранена как `output_all.previous` и не является рабочей партией.
+Флешка `E:\NEI-offline-2gpu\data\test_run_50` содержит те же 50 PDF в `input`, проверенные результаты в `output_all`, `manifest.json`, журналы и списки SHA-256. Локальная проверка после переноса: `INPUT_OK sources=50 bytes=2951556 pages=93`, `OUTPUT_OK sources=50 txt=50 json=50 errors=0 warnings=44`.
+
+## Проверка переносимого комплекта
+
+- Код на флешке развёрнут через `git archive HEAD`; сервер синхронизирован с тем же `main`.
+- `images/nei-images.tar.gz`: **9 922 287 193 байта**, SHA-256 `88edede9ae10cd7153744f20285d7eb7c965ecd20cd0c8537c33f0caebe984ea`. Хеш и gzip проверены после чтения с флешки; манифест содержит ровно `local/idp-app:latest` и `local/vllm-vl:latest`. Реальный `docker load` с флешки успешен. ID образов: `ae831d37181be75e43d985f930de68d7edfd72f02cde542bcfc89467b733478b` и `c60d4d5ba984a1520ceb3c5d4f4f41b66927bfc44af427044bf0224d72424a2d`.
+- `transfer/models/qwen4_fp8`: **60 177 895 752 байта**, 50 исходных файлов, 33 сегмента весов. Обнаруженный неполный сегмент 32 заменён через отдельный проверенный `.replacement`; затем полный `sha256sum -c` прошёл **без несовпадений для всех 50 файлов**. Контрольные суммы приложены как `SHA256SUMS`.
+- Структура модели проверена: индекс ссылается ровно на 33 присутствующих сегмента, `config.json` присутствует, `tiktoken.model` имеет размер 4 579 414 байтов.
+- Полный Compose-оверлей `local.yml + offline-2gpu.yml` прошёл `config --quiet`: GPU `0,1`, tensor parallel 2, `VLLM_ENABLE_CUDA_COMPATIBILITY=0`.
+- Итоговая логическая проверка: `BUNDLE_OK`, 29 типов схемы `entity-v2`, 50 input, 50 TXT, 50 JSON, 0 ошибок, 44 предупреждения.

@@ -25,7 +25,7 @@ NEI-offline-2gpu/
 ├── data/test_run_50/input/        # все 50 исходных PDF тестового прогона
 ├── data/test_run_50/output_all/   # ровно 50 результатов, TXT и JSON
 ├── data/test_run_50/run_all.log   # журнал обработки
-├── transfer/models/qwen4_fp8/     # рабочие веса Qwen4, около 57 ГБ
+├── transfer/models/qwen4_fp8/     # рабочие веса Qwen4, 60 177 895 752 байта + SHA256SUMS
 ├── COMMIT.txt
 └── docs/OFFLINE_2GPU.md
 ```
