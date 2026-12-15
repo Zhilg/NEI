@@ -51,16 +51,22 @@ def workspace(tmp_path):
     input_root.mkdir()
     output_root.mkdir()
     previous = (settings.input_root, settings.output_root,
-                settings.artifacts_mode, settings.reconstruct_formats)
+                settings.artifacts_mode, settings.reconstruct_formats,
+                settings.process_mode, settings.title_vlm_enabled)
     settings.input_root = input_root
     settings.output_root = output_root
     settings.artifacts_mode = True
     settings.reconstruct_formats = ["docx", "pdf"]
+    # Legacy mechanical tests exercise deterministic TXT conversion. Dedicated
+    # mode/title tests opt into VLM explicitly through the stub server.
+    settings.process_mode = "text"
+    settings.title_vlm_enabled = False
     try:
         yield SimpleNamespace(input=input_root, output=output_root, tmp=tmp_path)
     finally:
         (settings.input_root, settings.output_root,
-         settings.artifacts_mode, settings.reconstruct_formats) = previous
+         settings.artifacts_mode, settings.reconstruct_formats,
+         settings.process_mode, settings.title_vlm_enabled) = previous
 
 
 class SimpleNamespace:

@@ -19,7 +19,8 @@ RUN pip install --no-cache-dir \
     uvicorn \
     fastapi \
     opencv-python-headless \
-    pikepdf
+    pikepdf \
+    pytest
 
 COPY src /workspace/src
 COPY scripts /workspace/scripts

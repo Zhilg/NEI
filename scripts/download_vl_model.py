@@ -1,16 +1,12 @@
 """Download the VL model used by the vllm-vl services.
 
-Default: the Qwen3.8-27B AWQ-INT4 build (``transfer/models/new_vl``).
+Default: Qwen3.5-4B AWQ 4-bit for one RTX 5070 12 GB
+(``transfer/models/new_vl``).
 
-To try a smaller/faster model (e.g. a 7B build) without touching the default:
+Run through Docker so no Python packages are installed on the host:
 
-    python3 scripts/download_vl_model.py \\
-        --repo cyankiwi/Qwen3.8-7B-AWQ-INT4 --model-dir new_vl_7b
-
-then start the stack with the matching overrides:
-
-    IDP_VL_MODEL_DIR=new_vl_7b IDP_VL_MODEL=Qwen3.8-7B \\
-        docker compose -f infra/compose/local.yml up
+    docker run --rm -v C:\\NEI:/workspace local/idp-app:latest \
+        python scripts/download_vl_model.py
 
 Model path inside container: /models/<model-dir>
 Local project path:        transfer/models/<model-dir>/
@@ -18,12 +14,11 @@ HF cache:                  transfer/models/<model-dir>/hf-cache/
 """
 
 import os
-import sys
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "true")
 
-DEFAULT_REPO_ID = "cyankiwi/Qwen3.8-27B-AWQ-INT4"
+DEFAULT_REPO_ID = "cyankiwi/Qwen3.5-4B-AWQ-4bit"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
@@ -38,6 +33,9 @@ def main() -> int:
     parser.add_argument("--model-dir", default="new_vl", help="subfolder of transfer/models (default: new_vl)")
     args = parser.parse_args()
 
+    if Path(args.model_dir).name != args.model_dir or args.model_dir in {".", ".."}:
+        parser.error("--model-dir must be a single directory name")
+
     model_dir = MODELS_ROOT / args.model_dir
     hf_cache = model_dir / "hf-cache"
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -45,11 +43,11 @@ def main() -> int:
 
     try:
         from huggingface_hub import snapshot_download
-    except ImportError:
-        print("[pip] Installing huggingface_hub...")
-        import subprocess
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "huggingface_hub"])
-        from huggingface_hub import snapshot_download
+    except ImportError as exc:
+        raise SystemExit(
+            "huggingface_hub is missing. Rebuild local/idp-app:latest; "
+            "host pip installation is intentionally disabled."
+        ) from exc
 
     print(f"[dl] Repo:   {args.repo}")
     print(f"[dl] Target: {model_dir}")
@@ -61,7 +59,18 @@ def main() -> int:
         local_dir=str(model_dir),
     )
 
-    print(f"[dl] Done. Files at {model_dir}")
+    # huggingface_hub may return an existing/incomplete local_dir after HTTP
+    # errors. Never report that fallback as a successful model installation.
+    required = [model_dir / "config.json", model_dir / "tokenizer.json"]
+    weights = list(model_dir.glob("*.safetensors"))
+    missing = [path.name for path in required if not path.is_file()]
+    if missing or not weights:
+        details = missing + ([] if weights else ["*.safetensors"])
+        raise SystemExit(
+            "Model download is incomplete; missing: " + ", ".join(details)
+            + ". Resolve the network/rate-limit error and rerun."
+        )
+    print(f"[dl] Done. {len(weights)} weight file(s) at {model_dir}")
     return 0
 
 

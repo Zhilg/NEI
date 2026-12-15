@@ -25,12 +25,15 @@ class Settings(BaseSettings):
     max_image_dimension: int = Field(default=2048, ge=512, le=4096)
     vl_endpoint: str = "http://vllm-vl:8000/v1"
     vl_endpoints: str | list[str] = Field(default="")
-    vl_model: str = "Qwen3.8-27B"
+    vl_model: str = "Qwen3.5-4B-AWQ"
     vl_timeout_seconds: float = Field(default=1800, gt=0, le=3600)
     vl_max_tokens: int = Field(default=512, ge=1, le=65536)
     vl_max_images: int = Field(default=2, gt=0)
-    vl_max_context_chars: int = Field(default=500, ge=100, le=100000)
-    vl_concurrency: int = Field(default=12, ge=1, le=256)
+    vl_max_context_chars: int = Field(default=12000, ge=100, le=100000)
+    vl_concurrency: int = Field(default=8, ge=1, le=256)
+    process_mode: str = Field(default="all")
+    title_vlm_enabled: bool = Field(default=True)
+    quality_strict: bool = Field(default=True)
 
     # Сколько файлов обрабатывается параллельно (очередь воркеров и пул
     # потоков для CPU-части: текстовый слой, конвертеры, запись txt).
@@ -56,8 +59,8 @@ class Settings(BaseSettings):
     vllm_quantization: str = Field(default="awq")
     vllm_dtype: str = Field(default="half")
     vllm_gpu_memory_utilization: float = Field(default=0.9, ge=0.1, le=1.0)
-    vllm_max_model_len: int = Field(default=32768, ge=1024)
-    vllm_kv_cache_memory: str = Field(default="15000000000")
+    vllm_max_model_len: int = Field(default=16384, ge=1024)
+    vllm_kv_cache_memory: str = Field(default="")
 
     # Image preprocessing for poor-quality scans (Xiaomi camera docs, low res,
     # rotated pages, shadows). Disabled by default so clean born-digital PDFs
@@ -80,6 +83,15 @@ class Settings(BaseSettings):
             msg = f"path must be absolute: {value}"
             raise ValueError(msg)
         return value
+
+    @field_validator("process_mode")
+    @classmethod
+    def check_process_mode(cls, value: str) -> str:
+        mode = (value or "").strip().lower()
+        if mode not in ("text", "entities", "all"):
+            msg = f"process_mode must be text, entities or all (got {value!r})"
+            raise ValueError(msg)
+        return mode
 
     @field_validator("visio_content")
     @classmethod

@@ -142,36 +142,43 @@ Digits vs letters and Cyrillic vs Latin confusions in handwriting must lower con
 
 
 def _entity_common_rules() -> str:
-    return """ENTITY DEFINITION: An entity is a discrete, structured fact with a short specific value.
-Valid examples: dates, amounts, phone numbers, INN, OGRN, names, addresses, document numbers, codes.
+    return """TASK: Extract the 29 official document requisites listed in the schema.
+Use ONLY the listed type identifiers. There is no 'other' type. Never invent, translate,
+rename or merge types. If no listed requisite is present, return an empty array.
 
-PERSON NAMES (CRITICAL): Extract ALL person names (ФИО) regardless of context.
-This includes:
-- Names with titles/positions: 'И. И. Иванов, ведущий научный сотрудник'
-- Names without any title or context: just 'Сталин' or 'Иванов'
-- Names in lists: 'И. И. Иванов, Д. Д. Дятлов, В.В. Должанский'
-- Names in signatures: 'В. Лаптев'
-- Names in documents: 'И.В. Сталин'
-
-For person entities, extract the FULL NAME as it appears in the text.
-If initials are used (e.g., 'И.В. Сталин'), keep them as-is.
-If only last name appears (e.g., 'Сталин'), extract it as the value.
-
-FORBIDDEN (do NOT extract these):
-- Full sentences or clauses
-- Paragraphs or headings
-- Generic document type words without specific value (e.g., just 'приказ', 'договор', 'акт')
-- Boilerplate phrases like 'см. приложение', 'без изменений', 'ответственный'
-- Values longer than 150 characters
-- Values that are identical to the surrounding sentence
+GENERAL RULES:
+- Copy values verbatim from the source; do not summarize, complete or correct them.
+- document_type is REQUIRED when a printed document kind is visible (for example,
+  'ПРИКАЗ' or 'Служебное письмо'), even without a number or date.
+- document_title is the printed heading to the content, not a generated topic.
+- Distinguish signature (initials/surname) from position (job title).
+- Distinguish registration_number from incoming_document_reference and receipt_mark.
+- document_text is REQUIRED whenever a substantive body is present, even for a
+  short one-paragraph document. It contains the COMPLETE body in reading order:
+  every section heading, paragraph, list item and table row. Do not keep only
+  narrative paragraphs and do not omit tables. Exclude departmental/periodical headers,
+  requisites, running headers/footers, TOC, bibliography and imprints.
+- evidence must be an exact CONTIGUOUS source span covering the whole value.
+  Never stitch separate excerpts together. If substantive headings or tables lie
+  between paragraphs, include them in both document_text and its evidence.
+- document_reference is an explicit reference to another document (often starting
+  with 'Ссылка:' or naming its kind, number and date), including references after
+  the main text. Scan the entire source, including lines after document_text.
+  If a line starts with 'Ссылка:', document_reference is REQUIRED: copy that
+  entire line as both value and evidence and never omit it.
+- reference_data, approval_stamp, resolution, document_text, visas and execution
+  marks may contain multiple lines. document_text may be arbitrarily long.
+- For visual requisites (coat of arms, emblem, seal, handwritten signature), return
+  the visible label or a concise factual identification as value.
+- Do not output the same requisite twice with different type identifiers.
 
 For each entity provide:
-- type: one of the schema types below, or 'other' if none matches
-- value: exact short text from the document
-- normalized_value: normalized form if applicable, otherwise omit
+- type: exactly one identifier from the schema below
+- value: exact text or factual visual identification
+- normalized_value: ISO YYYY-MM-DD for document_date when known, otherwise omit
 - page: 1-based page number
 - paragraph: 1-based paragraph number within the page
-- evidence: exact short snippet containing the entity
+- evidence: exact contiguous source snippet containing the value
 - confidence: float 0.0-1.0
 - handwritten: true if handwritten, false otherwise"""
 
@@ -275,13 +282,8 @@ def entity_system_prompt(
         if visual
         else "Extract atomic metadata entities from the provided text.\n\n"
     )
-    rules = _entity_common_rules()
-    output = _entity_output_instruction()
-    focus = _document_type_focus(document_type)
-
-    if focus:
-        return intro + focus + "\n\n" + rules + "\n\n" + output
-    return intro + rules + "\n\n" + output
+    del document_type  # the closed requisite schema is the same for every kind
+    return intro + _entity_common_rules() + "\n\n" + _entity_output_instruction()
 
 
 # ---------------------------------------------------------------------------
@@ -316,15 +318,44 @@ For task 1, follow these rules:
 - Wrap handwritten text in [HANDWRITTEN: ... | bbox: <x1> <y1> <x2> <y2>] (0..1000, origin top-left)
 - Output ONLY the Markdown text
 
-For task 2, extract ONLY atomic metadata entities.
-ENTITY DEFINITION: An entity is a discrete, structured fact with a short specific value.
-FORBIDDEN: full sentences, generic words like 'приказ' without number/date, boilerplate phrases, values > 150 chars.
+For task 2, extract the 29 official document requisites using this exact schema:
+{build_entity_type_descriptions()}
+Use ONLY these type identifiers. No 'other' and no invented types. Copy values verbatim.
+document_type and document_title are required when printed. document_text contains only
+substantive content and may be long/multiline; resolution, visas and other official marks
+may also be multiline. Do not treat a person name or amount as a separate entity type.
 
-For each entity provide: type, value, normalized_value (if applicable), page, paragraph, evidence, confidence (0.0-1.0), handwritten (true/false).
+For each entity provide: type, value, normalized_value (if applicable), page, paragraph,
+evidence (an exact contiguous source snippet), confidence (0.0-1.0), handwritten (true/false).
 
 Return a single JSON object with TWO keys:
 {{"markdown": "<reconstructed markdown>", "entities": [<entity objects>]}}
 No explanations, no code fences, no extra text, no thinking blocks, no reasoning."""
+
+
+# ---------------------------------------------------------------------------
+# Exact document title
+# ---------------------------------------------------------------------------
+
+
+def title_system_prompt(test: bool = False) -> str:
+    if test:
+        return "Extract the exact printed document title as JSON with title and evidence."
+    return """Find the document's own printed title (заголовок к тексту). Do not invent a topic.
+
+RULES:
+- Copy the title exactly, preserving every word, number, punctuation mark and line order.
+- If the title occupies several consecutive lines, include ALL of them in title.
+- Exclude department/periodical headers, addressee, dates, registration numbers,
+  approval stamps, page numbers and running headers/footers.
+- The document kind (ПРИКАЗ, АКТ, ОТЧЕТ) is not a generated title. Include it only
+  when it is visibly part of the title block; never replace a real title by the kind.
+- Do not shorten, paraphrase, translate, correct spelling or add a final full stop.
+- evidence must be an exact contiguous source fragment containing the full title.
+- If no printed title is visible, return empty strings. Never guess.
+
+Return ONLY valid JSON: {"title": "exact title", "evidence": "exact source fragment"}.
+No Markdown, no explanations, no thinking blocks."""
 
 
 # ---------------------------------------------------------------------------

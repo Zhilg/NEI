@@ -141,7 +141,8 @@ def test_compose_defaults_guard():
         "IDP_RENDER_DPI": r"IDP_RENDER_DPI:-300\b",
         "IDP_MAX_IMAGE_DIMENSION": r"IDP_MAX_IMAGE_DIMENSION:-3072\b",
         "VLLM_IMAGE_MAX_PIXELS": r"IDP_VLLM_IMAGE_MAX_PIXELS:-6400000\b",
-        "IDP_VL_MAX_TOKENS": r"IDP_VL_MAX_TOKENS:-2048\b",
+        "IDP_VL_MAX_TOKENS": r"IDP_VL_MAX_TOKENS:-4096\b",
+        "IDP_VLLM_ENABLE_CUDA_COMPATIBILITY": r"IDP_VLLM_ENABLE_CUDA_COMPATIBILITY:-0\b",
     }
     for name, pattern in checks.items():
         assert re.search(pattern, compose), (
@@ -371,7 +372,7 @@ def test_worker_dirty_layer_falls_back_to_vlm(workspace, monkeypatch):
 
     async def fake(self, file_path, relative):
         calls.append(file_path)
-        return worker_mod._extract_text(file_path)
+        return "Восстановленный текст документа. " * 200, 2
 
     monkeypatch.setattr(worker_mod.Worker, "_reconstruct_with_vlm", fake)
     body = "Òàêñè èìåíà ñëîâàðÿ. " * 200  # cp1251, прочитанная как latin1
@@ -714,16 +715,14 @@ def test_same_stem_in_nested_folders_survives_restart(workspace, ocr_stub):
     txts = {p.name: p.read_text(encoding="utf-8")
             for p in (workspace.output / "txts").glob("*.txt")}
     assert "Первый файл.txt" in txts, f"первый файл потерялся: {sorted(txts)}"
-    # второй файл — под usermanual_2: стебель usermanual занят записью в
-    # журнале (экспортер считает занятыми имена из журнала, а не с диска)
-    assert "usermanual_2.txt" in txts, f"второй файл не записан: {sorted(txts)}"
+    # Разные печатные названия сохраняются независимо от одинакового имени PDF.
+    assert "Второй файл.txt" in txts, f"второй файл не записан: {sorted(txts)}"
     assert "Содержимое первого файла" in txts["Первый файл.txt"]
-    assert "Содержимое второго файла" in txts["usermanual_2.txt"]
-    # исходное имя -> тема записаны в карту (verify свяжет с журналом)
-    names_map = json.loads(
-        (workspace.output / "txts" / "_names_map.json").read_text(encoding="utf-8")
-    )
-    assert names_map.get("usermanual") == "Первый файл"
+    assert "Содержимое второго файла" in txts["Второй файл.txt"]
+    # Журнал связывает оба одинаковых исходных stem с разными названиями.
+    records = _read_results(workspace.output)
+    assert any("Первый файл" in record.get("txts", []) for record in records)
+    assert any("Второй файл" in record.get("txts", []) for record in records)
 
 
 # ---------------------------------------------------------------------------
@@ -1014,16 +1013,16 @@ def test_reprocess_overwrites_own_txt_no_dups(workspace):
                   "Первая версия текста " * 100)
     _run(Worker())
     txts = workspace.output / "txts"
-    assert (txts / "report.txt").is_file()
+    assert (txts / "Старый заголовок.txt").is_file()
 
-    # стартовая нормализация второго прогона переименует txt по теме
+    # При изменении печатного заголовка старый файл заменяется новым названием.
     make_text_pdf(workspace.input / "report.pdf", "Новый заголовок",
                   "Вторая версия текста " * 100)
     # verify сбросил запись в retry и запомнил владельца txt
     state = {
         "retry": ["report.pdf"],
         "quarantined": {},
-        "owners": {"report.pdf": ["report"]},
+        "owners": {"report.pdf": ["Старый заголовок"]},
         "journal_offset": 0,
     }
     (workspace.output / "verify_state.json").write_text(
@@ -1033,8 +1032,8 @@ def test_reprocess_overwrites_own_txt_no_dups(workspace):
     _run(Worker())
 
     names = sorted(p.name for p in txts.glob("*.txt"))
-    assert names == ["Старый заголовок.txt"], f"плодятся копии/сироты: {names}"
-    content = (txts / "Старый заголовок.txt").read_text(encoding="utf-8")
+    assert names == ["Новый заголовок.txt"], f"плодятся копии/сироты: {names}"
+    content = (txts / "Новый заголовок.txt").read_text(encoding="utf-8")
     assert "Вторая версия" in content
     assert "Первая версия" not in content
 

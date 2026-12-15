@@ -8,6 +8,10 @@ import pytest
 
 from idp.config import settings
 from idp.vlm_client import (
+    VlmClient,
+    _entity_items,
+    _ground_entity_in_source,
+    _process_entity,
     extract_paragraphs,
     reconstruct_markdown,
     strip_bbox_annotations,
@@ -148,3 +152,91 @@ def test_with_feedback_uses_recent_corrections(tmp_path, monkeypatch):
     prompt = with_feedback("BASE PROMPT", force_refresh=True)
     assert "BASE PROMPT" in prompt
     assert "исправленный текст" in prompt
+
+
+def test_entity_items_accepts_bare_array_and_rejects_scalar():
+    entities = [{"type": "document_title", "value": "Название"}]
+    assert _entity_items(entities) is entities
+    assert _entity_items({"entities": entities}) is entities
+    assert _entity_items({"result": entities}) is entities
+    assert _entity_items("entities") == []
+    assert _entity_items(None) == []
+
+
+def test_ground_entity_replaces_bad_evidence_with_exact_multiline_source():
+    source = "О подготовке и проведении\nежегодной итоговой проверки\nдокументооборота"
+    entity = {
+        "type": "document_title",
+        "value": "О подготовке и проведении ежегодной итоговой проверки документооборота",
+        "evidence": "О подготовке и проведении\nежегодной итоговой проверки\ndoкументооборота",
+    }
+    grounded = _ground_entity_in_source(entity, source)
+    assert grounded["value"] == entity["value"]
+    assert grounded["evidence"] == source
+
+
+def test_ground_document_text_restores_omitted_headings_and_tables():
+    source = (
+        "1. Раздел\n\nПервый содержательный абзац документа.\n\n"
+        "| Показатель | Норма |\n|---|---|\n| Время | 18 с |\n\n"
+        "Заключение\n\nПоследний содержательный абзац документа."
+    )
+    value = "Первый содержательный абзац документа.\nПоследний содержательный абзац документа."
+    entity = {"type": "document_text", "value": value, "evidence": value}
+    grounded = _ground_entity_in_source(entity, source)
+    assert grounded["value"] == source[source.index("Первый"):]
+    assert grounded["evidence"] == grounded["value"]
+    assert "| Время | 18 с |" in grounded["value"]
+
+
+def test_ground_entity_does_not_invent_missing_source_text():
+    entity = {"type": "document_title", "value": "Выдуманное название", "evidence": "Тоже выдумка"}
+    assert _ground_entity_in_source(entity, "Настоящий текст") == entity
+
+
+def test_ground_document_text_handles_literal_escaped_newlines():
+    source = "Первый абзац с содержанием.\nВторой абзац с содержанием."
+    value = "Первый абзац с содержанием.\\nВторой абзац с содержанием."
+    entity = {"type": "document_text", "value": value, "evidence": "Неверный заголовок\\n" + value}
+    grounded = _ground_entity_in_source(entity, source)
+    assert grounded["value"] == source
+    assert grounded["evidence"] == source
+
+
+def test_process_entity_tolerates_null_page_and_paragraph():
+    entity = {
+        "type": "document_title",
+        "value": "Название",
+        "evidence": "Название",
+        "page": None,
+        "paragraph": None,
+    }
+    processed = _process_entity(entity, "Название", page=2)
+    assert processed is not None
+    assert processed["page"] == 2
+    assert processed["paragraph"] == 0
+
+
+def test_collect_entities_splits_stitched_reference_data_by_source_lines():
+    source = "УДК 004.8\nЖурнал\nISSN 1234-5678\nТекст\nISBN 978-5-00000-000-0"
+    raw = [{
+        "type": "reference_data",
+        "value": "УДК 004.8\nISSN 1234-5678\nISBN 978-5-00000-000-0",
+        "evidence": "УДК 004.8\nЖурнал\nISSN 1234-5678\nISBN 978-5-00000-000-0",
+        "confidence": 1.0,
+    }]
+    result = VlmClient._collect_entities(raw, source, page=1)
+    assert [item["value"] for item in result] == [
+        "УДК 004.8", "ISSN 1234-5678", "ISBN 978-5-00000-000-0",
+    ]
+    assert all(item["value"] == item["evidence"] for item in result)
+
+
+def test_collect_entities_drops_unverifiable_evidence():
+    raw = [{
+        "type": "document_title",
+        "value": "Выдуманное название",
+        "evidence": "Тоже выдумка",
+        "confidence": 1.0,
+    }]
+    assert VlmClient._collect_entities(raw, "Настоящий текст", page=1) == []

@@ -41,7 +41,7 @@ def test_pdf_pipeline_produces_flat_txt(workspace, sample_pdf, stub_server):
     _run_worker()
 
     names = _txt_names(workspace.output)
-    assert "report.txt" in names, f"expected report.txt, got {names}"
+    assert "report.txt" in names, f"expected source-name fallback, got {names}"
     # Плоская структура: только .txt файлы, нет подпапок и метафайлов
     txts = workspace.output / "txts"
     assert all(p.suffix == ".txt" for p in txts.iterdir() if p.is_file()), "только .txt в txts/"
@@ -63,8 +63,8 @@ def test_pdf_pipeline_produces_flat_txt(workspace, sample_pdf, stub_server):
 def test_docx_pipeline(workspace, sample_docx, stub_server):
     _run_worker()
     names = _txt_names(workspace.output)
-    assert "spec.txt" in names, f"expected spec.txt, got {names}"
-    text = (workspace.output / "txts" / "spec.txt").read_text(encoding="utf-8")
+    assert "Техническое задание.txt" in names, f"expected document title, got {names}"
+    text = (workspace.output / "txts" / "Техническое задание.txt").read_text(encoding="utf-8")
     assert "Назначение" in text
 
 
@@ -105,7 +105,7 @@ def test_watch_mode_picks_up_new_file(workspace, stub_server):
     asyncio.run(run_watch())
 
     names = _txt_names(workspace.output)
-    assert "new.txt" in names, f"новый файл не подхвачен watch-ом: {names}"
+    assert "Новый документ.txt" in names, f"новый файл не подхвачен watch-ом: {names}"
 
 
 def test_html_file_in_input_produces_flat_txt(workspace, stub_server):
@@ -118,8 +118,8 @@ def test_html_file_in_input_produces_flat_txt(workspace, stub_server):
     _run_worker()
 
     names = _txt_names(workspace.output)
-    assert "page.txt" in names, f"expected page.txt, got {names}"
-    text = (workspace.output / "txts" / "page.txt").read_text(encoding="utf-8")
+    assert "Заголовок.txt" in names, f"expected document title, got {names}"
+    text = (workspace.output / "txts" / "Заголовок.txt").read_text(encoding="utf-8")
     assert "Заголовок" in text
 
 

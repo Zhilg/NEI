@@ -1,98 +1,110 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
 COMPOSE_FILE="infra/compose/local.yml"
-ENV_FILE="${IDP_ENV_FILE:-.env}"
+ENV_FILE="${IDP_ENV_FILE:-config/rtx5070.conf}"
 
-usage() {
-  cat <<EOF
-Использование: ./run <команда> [аргументы]
-
-Команды:
-  up                  Запустить стек (vLLM + worker + веб)
-  down                Остановить и удалить контейнеры
-  restart             Перезапустить стек
-  logs                Логи воркера (follow)
-  ps                  Статус контейнеров
-  process [--force]   Обработать файлы из data/input один раз
-  watch [флаги]       Наблюдатель: обрабатывать новые файлы сразу после появления
-  model qwen|xiaomi   Переключить модель (сохраняет в .env)
-  download [hf/repo]  Скачать модель в transfer/models/
-  bench               Бенчмарк VLM
-  test                Тесты без GPU
-  shell               shell в контейнере воркера
-  help                Эта справка
-
-Примеры:
-  ./run up                          # запуск на Qwen-3.8 (по умолчанию)
-  ./run model xiaomi && ./run up    # переключиться на Xiaomi-OCR-0.8 и запустить
-  ./run process --force             # переобработать все файлы
-  ./run download xiaomi-research/Xiaomi-OCR-0 --model-dir xiaomi-ocr-0
-EOF
+if command -v docker >/dev/null 2>&1; then
+  DOCKER=(docker)
+elif command -v docker.exe >/dev/null 2>&1; then
+  DOCKER=(docker.exe)
+elif [[ -x "/c/Program Files/Docker/Docker/resources/bin/docker.exe" ]]; then
+  DOCKER=("/c/Program Files/Docker/Docker/resources/bin/docker.exe")
+else
+  echo "Docker не найден" >&2
   exit 1
+fi
+
+compose() {
+  "${DOCKER[@]}" compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
 }
 
-cmd="${1:-}"
+env_value() {
+  local key="$1"
+  local fallback="$2"
+  local value
+  value="$(grep "^${key}=" "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  printf '%s' "${value:-$fallback}"
+}
+
+usage() {
+  cat <<'EOF'
+Использование: ./run.sh <команда> [аргументы]
+
+  up / down / restart       Запустить, остановить или перезапустить стек
+  logs / ps                 Логи worker / состояние контейнеров
+  build                     Собрать worker и vLLM в Docker
+  text [--force]            Только очищенные TXT
+  entities [--force]        Только JSON с 29 типами реквизитов
+  all [--force]             TXT и JSON в одном прогоне
+  process --mode MODE       Одноразовый прогон с явным режимом
+  watch --mode MODE         Наблюдать data/input
+  generate                  Сгенерировать 7 типовых документов и expected.json
+  validate [аргументы]      Проверить output; записать quality_report.json
+  download [аргументы]      Скачать Qwen3.5-4B через Docker, без host pip
+  bench [аргументы]         Замерить реальный endpoint vLLM
+  test                      Все тесты в Docker, без GPU
+  shell                     Shell в worker-контейнере
+
+Примеры:
+  ./run.sh download
+  ./run.sh up
+  ./run.sh text --force
+  ./run.sh entities --force
+  ./run.sh all --force
+  ./run.sh validate --input /input --expected /input/expected.json
+  ./run.sh bench --repeat 3 --concurrency 4
+EOF
+}
+
+cmd="${1:-help}"
 shift || true
 
 case "$cmd" in
-  up)
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --build
-    ;;
-  down)
-    docker compose -f "$COMPOSE_FILE" down
-    ;;
-  restart)
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --build
-    ;;
-  logs)
-    docker compose -f "$COMPOSE_FILE" logs -f worker
-    ;;
-  ps)
-    docker compose -f "$COMPOSE_FILE" ps
+  up) compose up -d --build ;;
+  down) compose down ;;
+  restart) compose up -d --build ;;
+  logs) compose logs -f worker ;;
+  ps) compose ps ;;
+  build) compose build worker vllm-vl ;;
+  text|entities|all)
+    compose up -d vllm-vl
+    compose run --rm worker idp --mode "$cmd" "$@"
     ;;
   process)
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d vllm-vl
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" run --rm worker idp "$@"
+    compose up -d vllm-vl
+    compose run --rm worker idp "$@"
     ;;
   watch)
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d vllm-vl
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" run --rm worker idp --watch "$@"
+    compose up -d vllm-vl
+    compose run --rm worker idp --watch "$@"
     ;;
-  model)
-    target="${1:-}"
-    case "$target" in
-      qwen)
-        cp .env.qwen .env
-        echo "Модель переключена: Qwen-3.8 (27B AWQ-INT4)"
-        ;;
-      xiaomi)
-        cp .env.xiaomi .env
-        echo "Модель переключена: Xiaomi-OCR-0.8"
-        ;;
-      *)
-        echo "Доступные модели: qwen, xiaomi"
-        exit 1
-        ;;
-    esac
+  generate)
+    compose run --rm --no-deps --entrypoint python worker \
+      scripts/generate_test_documents.py --output data/test_documents "$@"
+    ;;
+  validate)
+    MSYS_NO_PATHCONV=1 compose run --rm --no-deps --entrypoint python worker scripts/validate_results.py \
+      --output /output "$@"
     ;;
   download)
-    python scripts/download_vl_model.py "$@"
+    compose build worker
+    "${DOCKER[@]}" run --rm -v "$ROOT:/workspace" local/idp-app:latest \
+      python scripts/download_vl_model.py "$@"
     ;;
   bench)
-    python scripts/bench_vlm.py "$@"
+    endpoint="$(env_value IDP_VL_ENDPOINT http://vllm-vl:8000/v1)"
+    model="$(env_value IDP_VL_MODEL Qwen3.5-4B-AWQ)"
+    MSYS_NO_PATHCONV=1 compose run --rm --no-deps --entrypoint python worker scripts/bench_vlm.py \
+      --endpoint "$endpoint" --model "$model" "$@"
     ;;
   test)
-    python3 -m pytest tests/ -q --timeout 150 --timeout-method=thread
+    compose run --rm --no-deps --entrypoint python worker \
+      -m pytest -q --timeout 150 --timeout-method=thread "$@"
     ;;
-  shell)
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" run --rm --no-deps worker bash
-    ;;
-  help|--help|-h|"")
-    usage
-    ;;
-  *)
-    echo "Неизвестная команда: $cmd"
-    usage
-    ;;
+  shell) compose run --rm --no-deps worker bash ;;
+  help|--help|-h) usage ;;
+  *) echo "Неизвестная команда: $cmd" >&2; usage; exit 1 ;;
 esac

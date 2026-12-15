@@ -137,6 +137,8 @@ _ADMIN_METADATA_RE = re.compile(
 _PERIODICAL_HEADER_RE = re.compile(
     r"^(?:[«\"']?зарубежное\s+военное\s+обозрение[»\"']?"
     r"(?:\s*№\s*\d{1,2}/\d{4})?|issn\b.*|"
+    r"[«\"']?[^\n]{0,100}(?:вестник|журнал|газета|обозрение)[»\"']?"
+    r"\s*№\s*\d{1,3}/\d{4}|"
     r"арубежное|оенное|бозрение|з\s+в\s+о|\d{1,2}\.\s*\d{4})$",
     re.IGNORECASE,
 )
@@ -146,6 +148,93 @@ _CONTENT_START_RE = re.compile(
     re.IGNORECASE,
 )
 _TOC_LEADER_RE = re.compile(r"(?:\.{3,}|…|·{3,}|‒{3,}|–{3,}|—{3,})")
+
+# Реквизиты делового документа удаляются только в шапке или концовке. В середине
+# текста те же слова могут быть частью содержания и потому сохраняются.
+_ACCESS_RE = re.compile(
+    r"^(?:секретно|совершенно\s+секретно|для\s+служебного\s+пользования|"
+    r"дсп|не\s+подлежит\s+оглашению|экз\.?\s*№\s*\S+)(?:\s.*)?$",
+    re.IGNORECASE,
+)
+_REGISTRATION_RE = re.compile(
+    r"^(?:[вх]х\.?\s*)?(?:рег\.?\s*)?№\s*[\w\-/\\]+(?:\s+от\s+.+)?$|"
+    r"^(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|«?\d{1,2}»?\s+\S+\s+\d{4}\s*(?:г\.?|года)?)$",
+    re.IGNORECASE,
+)
+_PLACE_RE = re.compile(r"^(?:г\.?\s+)?[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+)?$")
+_FOIV_RE = re.compile(
+    r"^(?:министерство|федеральн(?:ая|ое|ый)\s+(?:служба|агентство|ведомство|надзор)|"
+    r"правительство\s+российской\s+федерации|администрация\s+президента)\b.*$",
+    re.IGNORECASE,
+)
+_ADDRESSEE_RE = re.compile(
+    r"^(?:начальнику|командиру|директору|генеральному\s+директору|руководителю|"
+    r"министру|заместителю|ректору|прокурору|председателю|главе)\b.*$",
+    re.IGNORECASE,
+)
+_APPROVAL_RE = re.compile(r"^(?:утверждаю|согласовано|к\s+согласованию)\b[:\s]*$", re.IGNORECASE)
+_SERVICE_TAIL_RE = re.compile(
+    r"^(?:на\s+контроле\b.*|контроль\b.*|приложение\s*:\s*.*|виза\s*:\s*.*|"
+    r"исп\.?\s*[:.].*|исполнитель\s*[:.].*|тел\.?\s*[:.]?\s*.*|"
+    r"(?:копия\s+)?верно\b.*|копия\s+верна\b.*|м\.?\s*п\.?$|"
+    r"документ\s+подписан\s+электронной\s+подписью\b.*|"
+    r"электронная\s+подпись\b.*|сертификат\s*(?:электронной\s+подписи)?\s*[:.].*|"
+    r"дело\s*№\s*.*|в\s+дело\s*№\s*.*|входящий\s*(?:№|номер)\s*.*|"
+    r"вх\.?\s*(?:№|номер)\s*.*|исполнено\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}.*)$",
+    re.IGNORECASE,
+)
+_SIGNER_POSITION_RE = re.compile(
+    r"^(?:[а-яё]+\s+)?(?:начальник|командир|директор|руководитель|министр|"
+    r"заместитель|ректор|председатель|секретарь|специалист|ведущий\s+специалист|"
+    r"генерал(?:-[а-яё]+)?|полковник|подполковник|майор|капитан|старший\s+лейтенант|"
+    r"лейтенант)\b.*$",
+    re.IGNORECASE,
+)
+_SIGNATURE_LINE_RE = re.compile(
+    r"^(?:[А-ЯЁ]\.\s*){1,2}[А-ЯЁ][а-яё-]+$|^[А-ЯЁ][а-яё-]+\s+(?:[А-ЯЁ]\.\s*){1,2}$"
+)
+_IMPRINT_RE = re.compile(
+    r"^(?:isbn\b.*|издательство\b.*|изд\.?\s+.*|подписано\s+в\s+печать\b.*|"
+    r"формат\s+\d.*|тираж\s+\d.*|отпечатано\s+.*|"
+    r"©\s+.*|учебно-издательский\s+центр\b.*|редакционно-издательский\s+отдел\b.*)$",
+    re.IGNORECASE,
+)
+
+
+def _strip_repeated_running_headers(text: str) -> str:
+    """Remove first/last lines repeated on at least two pages of a PDF layer."""
+    if "\f" not in text:
+        return text
+    pages = text.split("\f")
+
+    def edges(page: str) -> tuple[str, str]:
+        lines = [line.strip() for line in page.splitlines() if line.strip()]
+        if not lines:
+            return "", ""
+        return lines[0], lines[-1] if len(lines) > 1 else ""
+
+    pairs = [edges(page) for page in pages]
+    for position in (0, 1):
+        counts: dict[str, int] = {}
+        for pair in pairs:
+            line = pair[position]
+            if 2 <= len(line) <= 160:
+                counts[line] = counts.get(line, 0) + 1
+        repeated = {line for line, count in counts.items() if count >= 2}
+        if not repeated:
+            continue
+        cleaned_pages: list[str] = []
+        for page in pages:
+            lines = page.splitlines()
+            indexes = [i for i, line in enumerate(lines) if line.strip()]
+            if indexes:
+                targets = [indexes[0]] if position == 0 else [indexes[-1]]
+                for index in targets:
+                    if lines[index].strip() in repeated:
+                        lines[index] = ""
+            cleaned_pages.append("\n".join(lines))
+        pages = cleaned_pages
+    return "\f".join(pages)
 
 
 def _strip_admin_header_blocks(text: str) -> str:
@@ -166,6 +255,88 @@ def _strip_admin_header_blocks(text: str) -> str:
         out.append(lines[i])
         i += 1
     return "\n".join(out)
+
+
+def _strip_service_requisites(text: str) -> str:
+    """Drop administrative headers, signatures and filing marks, not body prose."""
+    lines = text.split("\n")
+    nonempty = [index for index, line in enumerate(lines) if line.strip()]
+    if not nonempty:
+        return text
+    head_limit = nonempty[min(len(nonempty) - 1, 39)]
+    tail_start = nonempty[max(0, len(nonempty) - 30)]
+    tail_start = max(tail_start, (len(lines) * 3) // 5)
+    remove: set[int] = set()
+
+    for index, raw in enumerate(lines):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        is_head = index <= head_limit
+        is_tail = index >= tail_start
+        if _IMPRINT_RE.match(stripped) and (is_head or is_tail):
+            remove.add(index)
+        if not is_head:
+            continue
+        if (
+            _ACCESS_RE.match(stripped)
+            or _REGISTRATION_RE.match(stripped)
+            or _FOIV_RE.match(stripped)
+            or re.match(r"^(?:воинская\s+часть|в/ч)\b.*$", stripped, re.IGNORECASE)
+            or re.match(r"^(?:справочно\s*:|ссылка\s*:|поступило\s+|виза\s*:)", stripped, re.IGNORECASE)
+            or re.match(r"^\[(?:государственный\s+герб|эмблема|печать|подпись)\b.*\]$", stripped, re.IGNORECASE)
+            or re.match(r"^(?:ПРИКАЗ|РАСПОРЯЖЕНИЕ|СЛУЖЕБНОЕ\s+ПИСЬМО)$", stripped)
+            or (index < 10 and _SIGNER_POSITION_RE.match(stripped))
+        ):
+            remove.add(index)
+        elif _PLACE_RE.match(stripped) and index < 25 and (
+            stripped.lower().startswith("г.")
+            or stripped.casefold() in {
+                "москва", "санкт-петербург", "новосибирск", "екатеринбург",
+                "нижний новгород", "казань", "самара", "ростов-на-дону",
+            }
+        ):
+            remove.add(index)
+        elif _APPROVAL_RE.match(stripped):
+            remove.add(index)
+            for follower in range(index + 1, min(index + 8, len(lines))):
+                candidate = lines[follower].strip()
+                if not candidate:
+                    break
+                # После грифа могут идти должность и подпись, но следующая
+                # произвольная строка уже может быть заголовком содержания.
+                if not (
+                    _SIGNER_POSITION_RE.match(candidate)
+                    or _SIGNATURE_LINE_RE.match(candidate)
+                    or _REGISTRATION_RE.match(candidate)
+                ):
+                    break
+                remove.add(follower)
+        elif _ADDRESSEE_RE.match(stripped):
+            remove.add(index)
+            for follower in range(index + 1, min(index + 4, len(lines))):
+                candidate = lines[follower].strip()
+                if not candidate:
+                    break
+                if len(candidate) <= 100:
+                    remove.add(follower)
+                    continue
+                break
+
+    # Signatures and execution/filing marks form a tail block. Do not apply
+    # these patterns in the body, where positions and names may be content.
+    for index in range(tail_start, len(lines)):
+        stripped = lines[index].strip()
+        if not stripped:
+            continue
+        if _SERVICE_TAIL_RE.match(stripped) or _SIGNATURE_LINE_RE.match(stripped):
+            remove.add(index)
+        elif _SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140:
+            remove.add(index)
+        elif _APPROVAL_RE.match(stripped):
+            remove.add(index)
+
+    return "\n".join(line for index, line in enumerate(lines) if index not in remove)
 
 
 def _strip_front_matter(text: str) -> str:
@@ -418,7 +589,13 @@ def extract_title(text: str, max_scan: int = 12) -> str | None:
             break
         if not 3 <= len(s) <= 120:
             continue
-        if _PAGE_MARK_RE.match(s) or _PAGE_DASH_RE.match(s):
+        if re.search(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b", s, re.IGNORECASE):
+            continue  # технический хеш OCR/страницы — не печатное название
+        if (
+            _PAGE_MARK_RE.match(s)
+            or _PAGE_DASH_RE.match(s)
+            or re.match(r"^(?:страница|page)\s+[0-9a-f]{6,}$", s, re.IGNORECASE)
+        ):
             continue
         if _UDK_HEADER_RE.match(s):
             continue
@@ -487,7 +664,9 @@ def to_plain_text(text: str) -> str:
     """Привести markdown/HTML-мусор к чистому plain text."""
     if not text:
         return ""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _strip_repeated_running_headers(text)
+    text = text.replace("\f", "\n")
     # Склейка перенесённых слов («Пери-\нод» -> «Период») — до построчной
     # обработки, иначе части слова пойдут разными строками.
     text = text.replace("\u00ad", "")
@@ -496,6 +675,7 @@ def to_plain_text(text: str) -> str:
     text = _HANDWRITTEN_RE.sub(r"\1", text)
     # Image-аннотации в середине строки — без содержимого, вырезаем.
     text = _IMAGE_ANN_INLINE_RE.sub("", text)
+    text = _strip_service_requisites(text)
     text = _strip_admin_header_blocks(text)
     text = _strip_front_matter(text)
     out: list[str] = []

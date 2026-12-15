@@ -28,7 +28,9 @@ _UNSAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
 def _sanitize_name(name: str) -> str:
-    cleaned = _UNSAFE_NAME_RE.sub("_", name).strip().strip(".")
+    cleaned = _UNSAFE_NAME_RE.sub("_", " ".join(name.split())).strip().strip(".")
+    if len(cleaned) > 240:
+        cleaned = cleaned[:240].rstrip(" .")
     return cleaned or "unnamed"
 
 
@@ -42,7 +44,7 @@ class TxtExporter:
         # при каждом запуске воркера, и без этого одноимённый файл из другой
         # папки (API/a.pdf и API/API/a.pdf — в корпусе часто) после рестарта
         # перезаписал бы чужой txt.
-        self._used: set[str] = {p.stem for p in self.root.glob("*.txt")}
+        self._used: set[str] = {p.stem.casefold() for p in self.root.glob("*.txt")}
         self._used.discard("")
         # export вызывается из потоков (asyncio.to_thread) параллельно —
         # выбор свободного имени должен быть атомарным.
@@ -58,20 +60,24 @@ class TxtExporter:
         ``reuse`` — прежнее имя этого же файла (из журнала): перезаписываем
         его на месте, не плодя ``_2`` рядом со старой версией.
         """
-        if reuse is not None:
-            with self._lock:
-                candidate = _sanitize_name(reuse)
-                self._used.add(candidate)
-            out_path = self.root / f"{candidate}.txt"
-        else:
-            base = _sanitize_name(name)
-            with self._lock:
-                candidate = base
-                counter = 2
-                while candidate in self._used:
-                    candidate = f"{base}_{counter}"
-                    counter += 1
-                self._used.add(candidate)
-            out_path = self.root / f"{candidate}.txt"
-        out_path.write_text((text or "").strip() + "\n", encoding="utf-8")
+        base = _sanitize_name(name)
+        previous = _sanitize_name(reuse) if reuse is not None else None
+        with self._lock:
+            candidate = previous if previous == base else base
+            counter = 2
+            while candidate.casefold() in self._used and candidate != previous:
+                candidate = f"{base}_{counter}"
+                counter += 1
+            self._used.add(candidate.casefold())
+        out_path = self.root / f"{candidate}.txt"
+        temporary = out_path.with_suffix(".txt.tmp")
+        temporary.write_text((text or "").strip() + "\n", encoding="utf-8")
+        temporary.replace(out_path)
         return out_path
+
+    def remove(self, stem: str) -> None:
+        """Remove an owned previous result after its replacement was written."""
+        candidate = _sanitize_name(stem)
+        with self._lock:
+            self._used.discard(candidate.casefold())
+        (self.root / f"{candidate}.txt").unlink(missing_ok=True)

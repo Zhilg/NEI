@@ -14,12 +14,14 @@ from pathlib import Path
 import httpx
 
 from idp.config import settings
+from idp.entity_schema import entity_type_names
 from idp.feedback_store import FeedbackStore
 from idp.prompts import (
     annotation_system_prompt,
     entity_system_prompt,
     layout_system_prompt,
     markdown_system_prompt,
+    title_system_prompt,
     visio_diagram_system_prompt,
 )
 
@@ -350,29 +352,39 @@ def _extract_entities_fallback(text: str) -> list[dict]:
     return entities
 
 
-_LONG_VALUE_TYPES = {
-    "handwritten_text", "handwritten_note",
-    "handwritten_amount", "payment_details",
+# Multiline requisites are explicitly allowed by ГОСТ Р 7.0.97. The main text
+# has no practical character cap; other long fields remain bounded so a model
+# cannot silently replace structured extraction with whole-document dumping.
+_MULTILINE_VALUE_TYPES = {
+    "reference_data", "approval_stamp", "resolution", "document_text",
+    "control_mark", "attachment_mark", "coordination_stamp", "visa",
+    "copy_certification", "executor", "execution_and_filing",
+    "receipt_mark", "electronic_signature",
 }
-_SHORT_VALUE_TYPES = {"stamp", "signature", "handwritten_signature"}
-_JUNK_TYPES: set[str] = set()
+_LONG_VALUE_TYPES = _MULTILINE_VALUE_TYPES | {"addressee", "document_reference"}
+_SHORT_VALUE_TYPES = {"seal", "signature", "state_coat_of_arms", "armed_forces_emblem"}
 
 
 def _validate_entity(entity: dict) -> dict | None:
-    etype = str(entity.get("type", "other"))
-    if etype in _JUNK_TYPES:
+    etype = str(entity.get("type", "")).strip().lower()
+    if etype not in entity_type_names():
         return None
     value = str(entity.get("value", "")).strip()
     if not value:
         return None
-    if "\n" in value:
+    if "\n" in value and etype not in _MULTILINE_VALUE_TYPES:
         return None
-    max_len = 500 if etype in _LONG_VALUE_TYPES else 150
+    if etype == "document_text":
+        max_len = 1_000_000
+    elif etype in _LONG_VALUE_TYPES:
+        max_len = 10_000
+    else:
+        max_len = 500
     if len(value) > max_len:
         return None
-    words = value.split()
-    if value.endswith(".") and len(words) > 5 and etype not in _LONG_VALUE_TYPES:
-        return None
+    entity = dict(entity)
+    entity["type"] = etype
+    entity["value"] = value
     return entity
 
 
@@ -393,12 +405,113 @@ def _low_confidence_comment(confidence: float, handwritten: bool) -> str:
     return _DEFAULT_LOW_CONFIDENCE_COMMENT
 
 
+def _normalized_with_mapping(text: str) -> tuple[str, list[int]]:
+    """Collapse whitespace like the quality gate and retain source offsets."""
+    chars: list[str] = []
+    offsets: list[int] = []
+    pending_space: int | None = None
+    line_start = 0
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        heading = re.match(r"^\s*(?:#{1,6}\s+)?", content)
+        content_start = heading.end() if heading else 0
+        for index in range(content_start, len(content)):
+            char = content[index]
+            absolute = line_start + index
+            if char.isspace():
+                if chars:
+                    pending_space = absolute
+                continue
+            if pending_space is not None and chars and chars[-1] != " ":
+                chars.append(" ")
+                offsets.append(pending_space)
+            pending_space = None
+            chars.append(char)
+            offsets.append(absolute)
+        if chars:
+            pending_space = line_start + len(content)
+        line_start += len(line)
+    return "".join(chars), offsets
+
+
+def _source_span(source_text: str, fragment: str) -> str | None:
+    """Return the exact contiguous source span for a whitespace-normalized fragment."""
+    if not source_text or not fragment.strip():
+        return None
+    normalized_source, offsets = _normalized_with_mapping(source_text)
+    normalized_fragment, _ = _normalized_with_mapping(fragment)
+    if not normalized_fragment:
+        return None
+    position = normalized_source.find(normalized_fragment)
+    if position < 0:
+        return None
+    start = offsets[position]
+    end = offsets[position + len(normalized_fragment) - 1] + 1
+    return source_text[start:end]
+
+
+def _document_text_source_span(source_text: str, value: str) -> str | None:
+    """Ground a model body that omitted headings between its first/last paragraphs."""
+    direct = _source_span(source_text, value)
+    if direct is not None:
+        return direct
+    fragments = [
+        line.strip() for line in value.splitlines()
+        if len(_normalized_with_mapping(line)[0]) >= 20
+    ]
+    if len(fragments) < 2:
+        return None
+    normalized_source, offsets = _normalized_with_mapping(source_text)
+    first, _ = _normalized_with_mapping(fragments[0])
+    last, _ = _normalized_with_mapping(fragments[-1])
+    first_pos = normalized_source.find(first)
+    last_pos = normalized_source.rfind(last)
+    if first_pos < 0 or last_pos < 0 or last_pos <= first_pos:
+        return None
+    start = offsets[first_pos]
+    end = offsets[last_pos + len(last) - 1] + 1
+    return source_text[start:end]
+
+
+def _ground_entity_in_source(entity: dict, source_text: str) -> dict:
+    """Replace model evidence by exact source text; never accept stitched citations."""
+    if not source_text:
+        return entity
+    grounded = dict(entity)
+    evidence = str(grounded.get("evidence", "")).strip()
+    # Some small models emit a literal "\\n" inside an already decoded JSON
+    # string. Use real newlines only for source matching; the saved value is
+    # always the exact source span, not a blind unescape of arbitrary text.
+    evidence_candidate = evidence.replace("\\n", "\n").replace("\\r", "\r")
+    evidence_span = _source_span(source_text, evidence_candidate)
+    if evidence_span is not None:
+        grounded["evidence"] = evidence_span
+        return grounded
+    value = str(grounded.get("value", "")).strip()
+    value_candidate = value.replace("\\n", "\n").replace("\\r", "\r")
+    value_span = _source_span(source_text, value_candidate)
+    if value_span is not None:
+        grounded["evidence"] = value_span
+        if grounded.get("type") == "document_text":
+            grounded["value"] = value_span
+        return grounded
+    if grounded.get("type") == "document_text":
+        body_span = _document_text_source_span(source_text, value_candidate)
+        if body_span is not None:
+            # The model identified the body boundaries; the source supplies the
+            # omitted headings/table rows and the exact contiguous citation.
+            grounded["value"] = body_span
+            grounded["evidence"] = body_span
+    return grounded
+
+
 def _process_entity(entity: dict, source_text: str, page: int, test_mode: bool = False) -> dict | None:
     """Normalize one raw VLM entity; ``page`` is the 1-based page the source chunk starts at."""
     validated = _validate_entity(entity)
     if validated is None:
         return None
-    adjusted = _adjust_confidence(validated, source_text)
+    grounded = _ground_entity_in_source(validated, source_text)
+    adjusted = _adjust_confidence(grounded, source_text)
     confidence = float(adjusted.get("confidence", 0.0))
     handwritten = adjusted.get("handwritten")
     if handwritten is None:
@@ -409,12 +522,16 @@ def _process_entity(entity: dict, source_text: str, page: int, test_mode: bool =
         entity_page = int(adjusted.get("page") or 0) or max(1, page)
     except (TypeError, ValueError):
         entity_page = max(1, page)
+    try:
+        entity_paragraph = max(0, int(adjusted.get("paragraph") or 0))
+    except (TypeError, ValueError):
+        entity_paragraph = 0
     result = {
-        "type": str(adjusted.get("type", "other")),
+        "type": str(adjusted.get("type", "")),
         "value": str(adjusted.get("value", "")),
         "normalized_value": adjusted.get("normalized_value"),
         "page": entity_page,
-        "paragraph": int(adjusted.get("paragraph", 0)),
+        "paragraph": entity_paragraph,
         "evidence": str(adjusted.get("evidence", "")),
         "confidence": confidence,
         "handwritten": bool(handwritten),
@@ -727,6 +844,15 @@ def _parse_vlm_json_response(content: str, context: str) -> dict:
     return {}
 
 
+def _entity_items(parsed: object) -> list:
+    """Accept both the requested object and a bare entity array from a small VLM."""
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict):
+        return parsed.get("entities", parsed.get("result", []))
+    return []
+
+
 def _write_trash(context: str, content: str) -> None:
     trash_path = settings.trash_path
     if not trash_path:
@@ -745,39 +871,34 @@ def _write_trash(context: str, content: str) -> None:
 
 
 def normalize_entities(entities: list[dict], document_type: str = "other") -> list[dict]:
+    """Normalize values without inventing types outside the closed schema."""
+    del document_type  # retained for API compatibility
     normalized: list[dict] = []
-    for entity in entities:
-        if not isinstance(entity, dict):
+    for original in entities:
+        if not isinstance(original, dict):
             continue
+        entity = dict(original)
         value = str(entity.get("value", "")).strip()
         if not value:
             continue
         etype = str(entity.get("type", "")).lower()
+        if etype not in entity_type_names():
+            continue
         norm_value = entity.get("normalized_value")
-        if document_type in {"ttz", "ttkh", "tech_doc"}:
-            if re.search(r"\b\d+(?:\.\d+)?\s*(?:мм|см|м|км|кг|г|с|мс|Гц|кГц|МГц|В|А|Вт|кВт)\b", value, re.IGNORECASE):
-                if etype in {"amount", "identifier", "other"}:
-                    entity = dict(entity)
-                    entity["type"] = "amount"
-                    if not norm_value:
-                        norm_value = "NUM UNIT"
-            if re.search(r"от\s+\d+(?:\.\d+)?\s*до\s+\d+(?:\.\d+)?", value, re.IGNORECASE):
-                entity = dict(entity)
-                if not norm_value:
-                    norm_value = "RANGE_NUM"
-            if re.search(r"[±\+]\s*\d+(?:\.\d+)?", value):
-                entity = dict(entity)
-                if not norm_value:
-                    norm_value = "TOLERANCE_NUM"
-        if etype == "date" and not norm_value:
-            m = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", value)
-            if m:
-                entity = dict(entity)
-                norm_value = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+        if etype == "document_date" and not norm_value:
+            match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", value)
+            if match:
+                day, month, year = match.groups()
+                norm_value = f"{year}-{month}-{day}"
         if norm_value:
             entity["normalized_value"] = norm_value
         normalized.append(entity)
     return normalized
+
+
+def _normalize_title_match(text: str) -> str:
+    lines = [re.sub(r"^\s*#{1,6}\s+", "", line).strip() for line in text.splitlines()]
+    return " ".join(" ".join(lines).split())
 
 
 class VlmClient:
@@ -813,14 +934,105 @@ class VlmClient:
         for entity in raw_entities:
             if not isinstance(entity, dict):
                 continue
-            processed = _process_entity(entity, source_text, page, test_mode=settings.test_mode)
-            if processed is None:
-                continue
-            confidence = float(processed.get("confidence", 0.0))
-            if not settings.test_mode and confidence < settings.min_entity_confidence:
-                continue
-            result.append(processed)
+            candidates = [entity]
+            probe = _process_entity(entity, source_text, page, test_mode=settings.test_mode)
+            if (
+                probe is not None
+                and source_text
+                and probe.get("type") not in {"state_coat_of_arms", "armed_forces_emblem", "seal", "signature"}
+                and _source_span(source_text, str(probe.get("evidence", ""))) is None
+            ):
+                # A small model sometimes joins distant reference lines with
+                # newlines and presents the stitch as one citation. Split only
+                # when every value line is independently present in the source.
+                lines = [line.strip() for line in str(probe.get("value", "")).splitlines() if line.strip()]
+                split_candidates: list[dict] = []
+                if probe.get("type") in _MULTILINE_VALUE_TYPES - {"document_text"} and len(lines) > 1:
+                    for line in lines:
+                        span = _source_span(source_text, line)
+                        if span is None:
+                            split_candidates = []
+                            break
+                        item = dict(entity)
+                        item.update({"value": span, "evidence": span, "normalized_value": None})
+                        split_candidates.append(item)
+                if not split_candidates:
+                    logger.warning("Отклонена сущность %s без точного evidence в источнике", probe.get("type"))
+                    continue
+                candidates = split_candidates
+            for candidate in candidates:
+                processed = _process_entity(candidate, source_text, page, test_mode=settings.test_mode)
+                if processed is None:
+                    continue
+                confidence = float(processed.get("confidence", 0.0))
+                if not settings.test_mode and confidence < settings.min_entity_confidence:
+                    continue
+                result.append(processed)
         return result
+
+    async def extract_document_title(
+        self,
+        text: str | None = None,
+        images: list[Path] | None = None,
+        endpoint: str | None = None,
+        model: str | None = None,
+    ) -> dict | None:
+        """Return an evidence-backed exact title, or ``None`` when unverified.
+
+        A plausible-looking answer is not enough: both the title and its evidence
+        must be contiguous fragments of the source after whitespace/Markdown-heading
+        normalization. This prevents the model from turning a topic summary into
+        a filename.
+        """
+        if not text and not images:
+            return None
+        source = (text or "")[: settings.vl_max_context_chars]
+        user_content: list[dict] = [{
+            "type": "text",
+            "text": f"Source text:\n{source}\n\nExtract the exact printed title.",
+        }]
+        for image in (images or [])[:2]:
+            user_content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{_encode_image(image)}"},
+            })
+        payload = {
+            "model": self._model(model),
+            "messages": [
+                {"role": "system", "content": title_system_prompt(**self._prompt_kwargs())},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.0,
+            "max_tokens": 512,
+        }
+        async with self._http([endpoint] if endpoint else None) as http:
+            async with self._semaphore():
+                response = await http.post(f"{http.selector.next()}/chat/completions", payload)
+        if response.status_code != 200:
+            raise RuntimeError(f"vLLM {response.status_code}: {response.text[:1000]}")
+        content = response.json()["choices"][0]["message"]["content"]
+        parsed = _parse_vlm_json_response(_strip_thinking_blocks(content), "document title")
+        title = str(parsed.get("title", "")).strip()
+        evidence = str(parsed.get("evidence", "")).strip()
+        if not title or not evidence or len(title) > 500:
+            return None
+        normalized_title = _normalize_title_match(title)
+        if source:
+            # Ground the citation in the source just like entity evidence. This
+            # repairs whitespace/newline errors but rejects an invented title.
+            evidence_span = _source_span(source, evidence)
+            if evidence_span is None:
+                evidence_span = _source_span(source, title)
+            if evidence_span is None:
+                return None
+            evidence = evidence_span
+        normalized_evidence = _normalize_title_match(evidence)
+        normalized_source = _normalize_title_match(source)
+        if not normalized_title or normalized_title not in normalized_evidence:
+            return None
+        if source and normalized_evidence not in normalized_source:
+            return None
+        return {"title": title, "evidence": evidence, "method": "vlm"}
 
     async def generate_document_annotation(
         self,
@@ -1089,9 +1301,7 @@ class VlmClient:
                 parsed = _parse_vlm_json_response(content, f"entities chunk {index + 1}")
                 if not parsed:
                     return []
-                return self._collect_entities(
-                    parsed.get("entities", parsed.get("result", [])), chunk, page
-                )
+                return self._collect_entities(_entity_items(parsed), chunk, page)
 
         async with self._http([endpoint] if endpoint else None) as http:
             tasks = [
@@ -1145,7 +1355,7 @@ class VlmClient:
                 parsed = _parse_vlm_json_response(content, f"entities visual page {index + 1}")
                 if not parsed:
                     return []
-                return self._collect_entities(parsed.get("entities", []), content, page)
+                return self._collect_entities(_entity_items(parsed), content, page)
 
         async with self._http() as http:
             tasks = [
@@ -1180,6 +1390,17 @@ async def close_vlm_client() -> None:
 
 
 _default_vlm_client = VlmClient()
+
+
+async def extract_document_title(
+    text: str | None = None,
+    images: list[Path] | None = None,
+    endpoint: str | None = None,
+    model: str | None = None,
+) -> dict | None:
+    return await _default_vlm_client.extract_document_title(
+        text=text, images=images, endpoint=endpoint, model=model,
+    )
 
 
 async def generate_document_annotation(

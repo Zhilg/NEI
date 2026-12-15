@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 
-from idp.worker import Worker
+from idp.worker import Worker, _split_into_documents
 
 import pytest
 
@@ -96,7 +96,7 @@ def test_pdf_to_txt_rubricators(workspace, ocr_stub):
     make_text_pdf(workspace.input / "report.pdf", "Отчёт о работах", BODY)
     _run(Worker())
 
-    txt = workspace.output / "txts" / "report.txt"
+    txt = workspace.output / "txts" / "Отчёт о работах.txt"
     assert txt.is_file(), "flat txts/<name>.txt must be written"
     content = txt.read_text(encoding="utf-8")
     assert "Отчёт о работах" in content
@@ -130,7 +130,7 @@ def test_new_file_processed_in_second_run(workspace, ocr_stub):
     make_text_pdf(workspace.input / "second.pdf", "Второй отчёт", BODY)
     _run(Worker())
 
-    assert (workspace.output / "txts" / "second.txt").is_file()
+    assert (workspace.output / "txts" / "Второй отчёт.txt").is_file()
     assert len(_read_results(workspace.output)) == 2
 
 
@@ -140,7 +140,7 @@ def test_watch_processes_file_appearing_later(workspace, ocr_stub):
         task = asyncio.create_task(worker.run(watch=True, interval=0.1, settle=0))
         await asyncio.sleep(0.3)
         make_text_pdf(workspace.input / "late.pdf", "Поздний отчёт", BODY)
-        txt = workspace.output / "txts" / "late.txt"
+        txt = workspace.output / "txts" / "Поздний отчёт.txt"
         for _ in range(100):
             if txt.exists():
                 break
@@ -150,7 +150,7 @@ def test_watch_processes_file_appearing_later(workspace, ocr_stub):
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=30))
 
-    assert (workspace.output / "txts" / "late.txt").is_file()
+    assert (workspace.output / "txts" / "Поздний отчёт.txt").is_file()
     results = _read_results(workspace.output)
     assert len(results) == 1 and results[0]["file"] == "late.pdf"
 
@@ -228,7 +228,7 @@ def test_html_folder_and_docx(workspace, stub_server):
     fixtures.make_docx(workspace.input / "spec.docx")
     _run(Worker())
 
-    txt = workspace.output / "txts" / "spec.txt"
+    txt = workspace.output / "txts" / "Техническое задание.txt"
     assert txt.is_file()
     assert "Назначение" in txt.read_text(encoding="utf-8")
     # make_docx кладёт figure.png рядом в input — он тоже обрабатывается (skip),
@@ -236,3 +236,14 @@ def test_html_folder_and_docx(workspace, stub_server):
     results = _read_results(workspace.output)
     docx_records = [r for r in results if r["type"] == "docx"]
     assert docx_records and docx_records[0]["status"] == "ok"
+
+
+def test_order_electronic_signature_does_not_split_document(tmp_path: Path):
+    source = (
+        "Министерство обороны Российской Федерации\nПРИКАЗ\n№ 123/4\n\n"
+        "О проведении проверки\n\nОсновной текст приказа с достаточным содержанием.\n\n"
+        "Документ подписан электронной подписью: сертификат № AA11."
+    )
+    documents = _split_into_documents(source, tmp_path / "order.txt")
+    assert len(documents) == 1
+    assert documents[0]["text"] == source

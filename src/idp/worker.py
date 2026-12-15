@@ -34,8 +34,17 @@ from tqdm import tqdm
 from idp.config import settings
 from idp.document_classifier import detect_document_type
 from idp.docx_converter import extract_docx_text
+from idp.entity_export import EntityExporter
 from idp.html_converter import extract_html_text, convert_html_folder_to_markdown
-from idp.plaintext import to_plain_text, plan_merge, merge_parts
+from idp.plaintext import to_plain_text, plan_merge, merge_parts, extract_title
+from idp.quality import (
+    has_blocking_issues,
+    summarize_issues,
+    validate_document_text,
+    validate_entities,
+    validate_mode_artifacts,
+    validate_title,
+)
 from idp.pptx_converter import extract_pptx_text
 from idp.renderer import (
     convert_image_to_png,
@@ -47,8 +56,14 @@ from idp.result_writer import ResultWriter
 from idp.stats_writer import FileTimer, StatsWriter
 from idp.textlayer import extract_clean_text_layer
 from idp.txt_export import TxtExporter
-from idp.txt_normalize import clean_and_name_txts
-from idp.vlm_client import get_vl_endpoints, reconstruct_markdown, strip_bbox_annotations
+from idp.txt_normalize import clean_all_txts, clean_and_name_txts
+from idp.vlm_client import (
+    extract_document_title,
+    extract_entities_from_text,
+    get_vl_endpoints,
+    reconstruct_markdown,
+    strip_bbox_annotations,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,15 +81,14 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 # Keywords that hint the source is a collection / journal / newspaper issue
 # that should be split into individual articles or stories.
 _COLLECTION_KEYWORDS = re.compile(
-    r"(?:сборник|журнал|газета|альманах|вестник|выпуск|содержание|оглавление|"
-    r"номер|вып\.\s*\d|№\s*\d)",
+    r"(?:сборник|журнал|газета|альманах|вестник|выпуск|содержание|оглавление)",
     re.IGNORECASE,
 )
 
 # Lines that look like the start of a new article / story inside a collection.
 _ARTICLE_START_RE = re.compile(
     r"^(?:Рассказ|Повесть|Очерк|Статья|Эссе|Поэзия|Стихи|Проза|"
-    r"Публицистика|Интервью|Заметка|Документ|Критика|Рецензия|"
+    r"Публицистика|Интервью|Заметка|Критика|Рецензия|"
     r"Материал|Опубликовано|Рубрика)\b",
     re.IGNORECASE,
 )
@@ -97,6 +111,9 @@ class FileResult:
     # Стебли записанных txt (без .txt) — журнал помнит, какой txt кому
     # принадлежит: переработка перезапишет его на месте, а не плодит _2.
     txts: list[str] | None = None
+    entity_files: list[str] | None = None
+    mode: str = "text"
+    quality: dict | None = None
 
     def to_dict(self) -> dict:
         record = {
@@ -109,9 +126,14 @@ class FileResult:
             "error": self.error,
             "documents": self.documents,
             "document_type": self.document_type,
+            "mode": self.mode,
         }
-        if self.txts is not None:
+        if self.txts:
             record["txts"] = self.txts
+        if self.entity_files:
+            record["entity_files"] = self.entity_files
+        if self.quality is not None:
+            record["quality"] = self.quality
         return record
 
 
@@ -272,6 +294,11 @@ def _split_into_documents(text: str, file_path: Path) -> list[dict]:
     """
     if not _is_collection(text, file_path):
         return [{"text": text.strip(), "page": 1}]
+    # A registration number or the word "отчет" alone does not make an order
+    # a collection. Splitting without an explicit article marker also discarded
+    # blank lines and glued the title to the first body paragraph.
+    if not any(_ARTICLE_START_RE.match(line.strip()) for line in text.splitlines()):
+        return [{"text": text.strip(), "page": 1}]
 
     pages = [p for p in text.split("\f")] if "\f" in text else [text]
     documents: list[dict] = []
@@ -308,14 +335,20 @@ class Worker:
     def __init__(
         self,
         force: bool = False,
+        mode: str | None = None,
     ) -> None:
         self.force = force
+        self.mode = (mode or settings.process_mode).strip().lower()
+        if self.mode not in {"text", "entities", "all"}:
+            raise ValueError(f"mode must be text, entities or all (got {self.mode!r})")
         self._input_root: Path = settings.input_root
         self._processed: set[str] = set()
         self._stats_writer: StatsWriter | None = None
         # Какой txt (стебель) принадлежит какому входному файлу: из поля
         # txts журнала; переработка перезаписывает его, а не плодит _2.
         self._txt_by_rel: dict[str, list[str]] = {}
+        self._entities_by_rel: dict[str, list[str]] = {}
+        self._completed_modes: dict[str, set[str]] = {}
         # Имена, занятые в ТЕКУЩЕМ прогоне: повторное использование (два
         # файла с одним стеблем из старых записей) → свежее имя, не перезапись.
         self._reused_stems: set[str] = set()
@@ -382,8 +415,8 @@ class Worker:
         results_path = settings.output_root / "results.jsonl"
         if not results_path.exists():
             return processed
-        with open(results_path, "r", encoding="utf-8") as f:
-            for line in f:
+        with open(results_path, "r", encoding="utf-8") as handle:
+            for line in handle:
                 line = line.strip()
                 if not line:
                     continue
@@ -391,18 +424,32 @@ class Worker:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                # Владение txt собираем ВСЕГДА (даже с --force): это не
-                # «обработано/нет», а «какой txt принадлежит файлу» —
-                # без этого полный перепрогон расплодил бы _2 рядом
-                # с каждым существующим результатом.
+                relative = str(record.get("file", ""))
+                if not relative:
+                    continue
                 rec_txts = record.get("txts")
                 if isinstance(rec_txts, list):
-                    self._txt_by_rel[record["file"]] = [str(t) for t in rec_txts]
-                if self.force:
+                    self._txt_by_rel[relative] = [str(item) for item in rec_txts]
+                rec_entities = record.get("entity_files")
+                if isinstance(rec_entities, list):
+                    self._entities_by_rel[relative] = [str(item) for item in rec_entities]
+                if record.get("status") not in ("ok", "skip") or self.force:
                     continue
-                if record.get("status") in ("ok", "skip"):
-                    processed.add(record["file"])
-        return processed
+                record_mode = str(record.get("mode") or "text")
+                components = {"text", "entities"} if record_mode == "all" else {record_mode}
+                completed = self._completed_modes.setdefault(relative, set())
+                for component in components & {"text", "entities"}:
+                    if record.get("status") == "skip":
+                        completed.add(component)
+                    elif component == "text" and self._txt_by_rel.get(relative):
+                        completed.add(component)
+                    elif component == "entities" and self._entities_by_rel.get(relative):
+                        completed.add(component)
+        required = {"text", "entities"} if self.mode == "all" else {self.mode}
+        return {
+            relative for relative, completed in self._completed_modes.items()
+            if required.issubset(completed)
+        }
 
     def _already_processed(self, file_path: Path) -> bool:
         relative = str(file_path.relative_to(self._input_root))
@@ -419,6 +466,7 @@ class Worker:
             error=None,
             documents=[],
             document_type="other",
+            mode=self.mode,
         )
 
     def _error_result(self, file_path: Path, relative: Path, timer: FileTimer, file_type: str, exc: Exception) -> FileResult:
@@ -432,6 +480,7 @@ class Worker:
             error=str(exc),
             documents=[],
             document_type="other",
+            mode=self.mode,
         )
 
     async def _reconstruct_with_vlm(self, file_path: Path, relative: Path) -> tuple[str, int]:
@@ -483,11 +532,27 @@ class Worker:
             error=result.error if result else "unknown",
         )
 
+    async def _title_for_document(self, raw_text: str) -> dict:
+        if settings.title_vlm_enabled:
+            try:
+                title = await extract_document_title(text=raw_text)
+                if title:
+                    return {
+                        "title": title["title"],
+                        "evidence": title["evidence"],
+                        "method": "vlm",
+                    }
+            except Exception as exc:  # fallback remains explicit in quality report
+                logger.warning("VLM title extraction failed, using heuristic fallback: %s", exc)
+        fallback = extract_title(to_plain_text(raw_text)) or ""
+        return {"title": fallback, "evidence": fallback, "method": "fallback"}
+
     async def _process_file(
         self,
         file_path: Path,
         result_writer: ResultWriter,
         txt_exporter: TxtExporter,
+        entity_exporter: EntityExporter,
         pbar: tqdm,
     ) -> tuple[dict, list[Path]]:
         relative = file_path.relative_to(self._input_root)
@@ -534,73 +599,117 @@ class Worker:
                 pbar.set_postfix(file=file_path.name, stage="done")
                 return result.to_dict(), []
 
-            # Формат корпуса — чистый plain text: без markdown-разметки
-            # (заголовки #, **жирный**, таблицы |...|, ссылки), HTML-сущностей
-            # и служебных комментариев.  Имя файла — только в имени txt.
-            # Рубрикаторы (УДК/ГРНТИ/ГНТИ) достаём из текста ДО to_plain_text:
-            # чистка вырезает коды классификации из шапки как мусор, а в
-            # журнал они должны попасть.  Файловые коды отдаём первому
-            # документу (шапка относится ко всему файлу целиком).
+            # Keep the raw OCR/text-layer version for requisites and evidence.
+            # Cleaning is a separate branch and can never erase entity source data.
             file_rubricators = extract_rubricators(text, page=1)
-            text = to_plain_text(text)
-            if not text.strip():
-                result = self._skip_result(file_path, relative, timer, file_type)
-                self._processed.add(str(relative))
-                pbar.set_postfix(file=file_path.name, stage="done")
-                return result.to_dict(), []
-
             document_type = detect_document_type(file_path, text)
-            documents = _split_into_documents(text, file_path)
-            # Эвристика коллекций иногда раскалывает одну книгу на главы —
-            # склеиваем обратно, если это не газета/сборник статей.
-            if len(documents) > 1 and plan_merge([d.get("text", "") for d in documents]):
-                merged = merge_parts([d.get("text", "") for d in documents])
-                documents = [{"text": merged, "page": 1}]
+            raw_documents = _split_into_documents(text, file_path)
+            cleaned_parts = [to_plain_text(doc.get("text", "")) for doc in raw_documents]
+            if len(raw_documents) > 1 and plan_merge(cleaned_parts):
+                raw_documents = [{"text": merge_parts([d.get("text", "") for d in raw_documents]), "page": 1}]
 
+            documents: list[dict] = []
             doc_results: list[dict] = []
-            for doc_idx, doc in enumerate(documents):
-                doc_text = doc.get("text", "").strip()
-                if not doc_text:
+            quality_issues: list[dict] = []
+            for doc_idx, raw_doc in enumerate(raw_documents):
+                raw_text = raw_doc.get("text", "").strip()
+                if not raw_text:
                     continue
-                doc_page = int(doc.get("page", 1) or 1)
-                rubricators = extract_rubricators(doc_text, page=doc_page)
+                clean_text = to_plain_text(raw_text)
+                doc_page = int(raw_doc.get("page", 1) or 1)
+                title_info = await self._title_for_document(raw_text)
+                doc = dict(raw_doc)
+                doc.update({
+                    "raw_text": raw_text,
+                    "text": clean_text,
+                    **title_info,
+                })
+                if self.mode in {"entities", "all"}:
+                    doc["entities"] = await extract_entities_from_text(
+                        raw_text, document_type=document_type,
+                    )
+                documents.append(doc)
+
+                location = f"{relative}#doc{doc_idx + 1}"
+                if self.mode in {"text", "all"}:
+                    quality_issues.extend(validate_document_text(clean_text, location=location))
+                title_method = title_info.get("method", "fallback")
+                quality_issues.extend(validate_title(
+                    title_info.get("title", ""),
+                    # VLM обязан цитировать исходник. Эвристический fallback
+                    # намеренно работает с уже очищенным текстом и помечается warning.
+                    source_text=raw_text if title_method == "vlm" else clean_text,
+                    evidence=title_info.get("evidence", ""),
+                    method=title_method, location=location,
+                ))
+                if self.mode in {"entities", "all"}:
+                    quality_issues.extend(validate_entities(
+                        doc.get("entities", []), source_text=raw_text,
+                        location=f"{location}:entities",
+                    ))
+
+                rubricators = extract_rubricators(raw_text, page=doc_page)
                 if doc_idx == 0 and file_rubricators:
-                    seen = {(r.get("type"), r.get("number")) for r in rubricators}
-                    rubricators = rubricators + [
-                        r for r in file_rubricators
-                        if (r.get("type"), r.get("number")) not in seen
+                    seen = {(item.get("type"), item.get("number")) for item in rubricators}
+                    rubricators += [
+                        item for item in file_rubricators
+                        if (item.get("type"), item.get("number")) not in seen
                     ]
-                # Тексты живут только в txts/ — в results.jsonl (и архиве)
-                # записываем только тип и номер рубрикатора.  source=textlayer
-                # помечает записи быстрого пути: pdf-requeue НЕ выкидывает их
-                # как «старый формат» (по признаку text внутри документов
-                # они на него похожи, но это осознанный текстовый слой).
                 doc_result: dict = {
                     "rubricators": [
-                        {"type": r.get("type", ""), "number": r.get("number", "")}
-                        for r in rubricators
-                    ]
+                        {"type": item.get("type", ""), "number": item.get("number", "")}
+                        for item in rubricators
+                    ],
+                    "title": title_info.get("title", ""),
+                    "title_method": title_info.get("method", "fallback"),
+                    "title_evidence": title_info.get("evidence", ""),
                 }
                 if used_textlayer:
                     doc_result["source"] = "textlayer"
                 doc_results.append(doc_result)
 
+            produced_txt: list[Path] = []
+            produced_entities: list[Path] = []
+            if not settings.quality_strict or not has_blocking_issues(quality_issues):
+                if self.mode in {"text", "all"}:
+                    produced_txt = await self._export_txt_bundle(
+                        file_path, relative, documents, txt_exporter,
+                    )
+                if self.mode in {"entities", "all"}:
+                    produced_entities = await self._export_entity_bundle(
+                        relative, documents, entity_exporter, produced_txt,
+                    )
+            quality_issues.extend(validate_mode_artifacts(
+                self.mode, produced_txt, produced_entities, location=str(relative),
+            ))
+            quality = summarize_issues(quality_issues)
+            failed = settings.quality_strict and has_blocking_issues(quality_issues)
             result = FileResult(
-                file=str(relative),
-                type=file_type,
-                size_bytes=timer.size_bytes,
-                pages=pages,
+                file=str(relative), type=file_type,
+                size_bytes=timer.size_bytes, pages=pages,
                 duration_sec=round(time.perf_counter() - timer.start, 3),
-                status="ok",
-                error=None,
-                documents=doc_results,
-                document_type=document_type,
+                status="error" if failed else "ok",
+                error=(
+                    f"quality: {quality['errors']} error(s): "
+                    + "; ".join(
+                        f"{issue['code']} ({issue['location']})"
+                        for issue in quality_issues if issue.get("severity") == "error"
+                    )
+                ) if failed else None,
+                documents=doc_results, document_type=document_type,
+                txts=[path.stem for path in produced_txt],
+                entity_files=[path.stem for path in produced_entities],
+                mode=self.mode, quality=quality,
             )
-            self._processed.add(str(relative))
-            produced = await self._export_txt_bundle(file_path, relative, documents, txt_exporter)
-            result.txts = [p.stem for p in produced]
-            pbar.set_postfix(file=file_path.name, stage="done")
-            return result.to_dict(), produced
+            if not failed:
+                self._processed.add(str(relative))
+                completed = self._completed_modes.setdefault(str(relative), set())
+                if self.mode in {"text", "all"}:
+                    completed.add("text")
+                if self.mode in {"entities", "all"}:
+                    completed.add("entities")
+            pbar.set_postfix(file=file_path.name, stage="error" if failed else "done")
+            return result.to_dict(), produced_txt + produced_entities
         except Exception as exc:
             pbar.set_postfix(file=file_path.name, stage="error")
             logger.exception("Failed to process %s", relative)
@@ -642,38 +751,68 @@ class Worker:
         текста уже нет, там только рубрикаторы.  Переработанный файл
         перезаписывает свой прежний txt (reuse), новый получает свободное имя.
         """
+        del file_path  # source path is already represented by ``relative``
         written: list[Path] = []
-        try:
-            reuse_queue = self._prev_txt_stems(relative)
-            docs = [d for d in documents if d.get("text", "").strip()]
-            if not docs:
-                # Файл обработан, но документов не вышло — всё равно пишем
-                # пустой TXT, чтобы в выходе (и архиве) была запись о файле.
-                path = await asyncio.to_thread(
-                    txt_exporter.export, "",
-                    name=relative.stem,
-                    reuse=reuse_queue[0] if reuse_queue else None,
-                )
-                self._reused_stems.add(path.stem)
-                written.append(path)
-                self._txt_by_rel[str(relative)] = [path.stem]
-                return written
-            # Flat output: txts/<original name>.txt, no subfolders, no meta.json.
-            # Несколько документов из одной коллекции получают _2, _3 ...
-            base_name = relative.stem
-            for index, doc in enumerate(docs):
-                doc_text = doc.get("text", "").strip()
-                name = f"{base_name}_{index + 1}" if len(docs) > 1 else base_name
-                path = await asyncio.to_thread(
-                    txt_exporter.export, doc_text,
-                    name=name,
-                    reuse=reuse_queue.pop(0) if reuse_queue else None,
-                )
-                self._reused_stems.add(path.stem)
-                written.append(path)
-            self._txt_by_rel[str(relative)] = [p.stem for p in written]
-        except Exception as exc:
-            logger.warning("Txt export failed for %s: %s", file_path.name, exc)
+        reuse_queue = self._prev_txt_stems(relative)
+        previous = list(reuse_queue)
+        base_name = relative.stem
+        for index, doc in enumerate(documents):
+            doc_text = doc.get("text", "").strip()
+            if not doc_text:
+                continue
+            title = str(doc.get("title", "")).strip()
+            fallback = f"{base_name}_{index + 1}" if len(documents) > 1 else base_name
+            path = await asyncio.to_thread(
+                txt_exporter.export, doc_text,
+                name=title or fallback,
+                reuse=reuse_queue.pop(0) if reuse_queue else None,
+            )
+            self._reused_stems.add(path.stem)
+            written.append(path)
+        new_stems = {path.stem for path in written}
+        for old_stem in previous:
+            if old_stem not in new_stems:
+                await asyncio.to_thread(txt_exporter.remove, old_stem)
+        self._txt_by_rel[str(relative)] = [path.stem for path in written]
+        return written
+
+    async def _export_entity_bundle(
+        self,
+        relative: Path,
+        documents: list[dict],
+        entity_exporter: EntityExporter,
+        txt_paths: list[Path],
+    ) -> list[Path]:
+        written: list[Path] = []
+        reuse_queue = list(self._entities_by_rel.get(str(relative), []))
+        previous = list(reuse_queue)
+        existing_txt = self._txt_by_rel.get(str(relative), [])
+        for index, doc in enumerate(documents):
+            if index < len(txt_paths):
+                name = txt_paths[index].stem
+            elif index < len(existing_txt):
+                name = existing_txt[index]
+            else:
+                name = str(doc.get("title", "")).strip() or relative.stem
+            payload = {
+                "source": str(relative),
+                "document_index": index + 1,
+                "title": doc.get("title", ""),
+                "title_evidence": doc.get("evidence", ""),
+                "title_method": doc.get("method", "fallback"),
+                "schema_version": "entity-v2",
+                "entities": doc.get("entities", []),
+            }
+            path = await asyncio.to_thread(
+                entity_exporter.export, payload,
+                name=name, reuse=reuse_queue.pop(0) if reuse_queue else None,
+            )
+            written.append(path)
+        new_stems = {path.stem for path in written}
+        for old_stem in previous:
+            if old_stem not in new_stems:
+                await asyncio.to_thread(entity_exporter.remove, old_stem)
+        self._entities_by_rel[str(relative)] = [path.stem for path in written]
         return written
 
     async def run(
@@ -697,15 +836,15 @@ class Worker:
             pretty_path=settings.output_root / "results_readable.json",
         )
         txt_exporter = TxtExporter()
+        entity_exporter = EntityExporter()
         self._stats_writer = StatsWriter(settings.output_root / "stats.jsonl")
         self._processed = self._load_processed()
         # При старте только удаляем неосновной текст и обновляем названия
         # по теме. Склейка частей и VLM-reflow здесь больше не запускаются.
         txts_root = settings.output_root / "txts"
-        if txts_root.is_dir() and any(txts_root.glob("*.txt")):
-            await asyncio.to_thread(
-                clean_and_name_txts, txts_root, settings.worker_threads
-            )
+        if self.mode != "entities" and txts_root.is_dir() and any(txts_root.glob("*.txt")):
+            normalizer = clean_all_txts if settings.title_vlm_enabled else clean_and_name_txts
+            await asyncio.to_thread(normalizer, txts_root, settings.worker_threads)
         # Карта переименования по теме (после нормализации — она её пополняет):
         # переработанный файл перезапишет свой txt под ТЕМ ЖЕ новым именем.
         self._names_map = _load_names_map(txts_root)
@@ -722,8 +861,9 @@ class Worker:
             except (OSError, ValueError) as exc:
                 logger.warning("состояние verify %s не читается: %s", state_path, exc)
         logger.info(
-            "Воркер запущен: модель %s | эндпоинты: %s | потоков: %d | "
+            "Воркер запущен: режим %s | модель %s | эндпоинты: %s | потоков: %d | "
             "VLM-конкуренция: %d | таймаут: %.0fс | уже обработано: %d",
+            self.mode,
             settings.vl_model,
             ", ".join(get_vl_endpoints()),
             settings.worker_threads,
@@ -785,7 +925,9 @@ class Worker:
                     item = await queue.get()
                     if item is None:
                         return
-                    result, _produced = await self._process_file(item, result_writer, txt_exporter, pbar)
+                    result, _produced = await self._process_file(
+                        item, result_writer, txt_exporter, entity_exporter, pbar,
+                    )
                     # Строка в лог на каждый файл — чтобы по логам было видно,
                     # что сканер жуёт (без этого только tqdm-мусор в stderr).
                     if result.get("status") == "ok":
@@ -854,6 +996,10 @@ class Worker:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="IDP pipeline: text conversion and rubricator extraction")
     parser.add_argument("--force", action="store_true", help="Ignore processed cache and reprocess all files")
+    parser.add_argument(
+        "--mode", choices=("text", "entities", "all"), default=settings.process_mode,
+        help="text: только TXT; entities: только JSON; all: оба результата (env IDP_PROCESS_MODE)",
+    )
     parser.add_argument("--input", type=Path, default=None, help="Input directory (overrides IDP_INPUT_ROOT)")
     parser.add_argument(
         "--watch",
@@ -881,7 +1027,7 @@ async def _main() -> None:
     args = _parse_args()
     level = getattr(logging, os.getenv("IDP_LOG_LEVEL", "INFO").upper(), logging.INFO)
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    worker = Worker(force=args.force)
+    worker = Worker(force=args.force, mode=args.mode)
     await worker.run(input_root=args.input, watch=args.watch, interval=args.watch_interval, settle=args.watch_settle)
 
 

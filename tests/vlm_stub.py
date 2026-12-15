@@ -24,6 +24,7 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,16 +42,39 @@ LAYOUT_SYSTEM_MARKERS = (
 )
 ANNOTATION_MARKERS = ("Generate a brief annotation", "brief annotation")
 ENTITY_MARKERS = ("Extract entities", "Extract all entities")
+TITLE_MARKERS = ("Extract the exact printed document title", "Find the document's own printed title")
 VISIO_DIAGRAM_MARKERS = ("Analyze this Visio diagram", "extract all shapes and connectors as JSON")
 
-ENTITIES = [
-    {"type": "person", "value": "Иванов И.И.", "page": 1, "paragraph": 1,
-     "evidence": "Иванов И.И.", "confidence": 0.9, "handwritten": True},
-    {"type": "amount", "value": "12.5", "page": 1, "paragraph": 1,
-     "evidence": "12.5", "confidence": 0.8, "handwritten": False},
-    {"type": "date", "value": "12.05.2026", "page": 3, "paragraph": 1,
-     "evidence": "12.05.2026", "confidence": 0.9, "handwritten": False},
-]
+def _base_entity(etype: str, value: str, evidence: str | None = None) -> dict:
+    return {"type": etype, "value": value, "page": 1, "paragraph": 1,
+            "evidence": evidence if evidence is not None else value,
+            "confidence": 0.9, "handwritten": False}
+
+
+def entities_for_text(user_text: str) -> list[dict]:
+    source = user_text.split("Text:\n", 1)[-1].split("\n\nExtract entities", 1)[0]
+    entities: list[dict] = []
+    patterns = (
+        ("federal_executive_body", r"Министерство\s+обороны\s+Российской\s+Федерации"),
+        ("military_unit", r"воинская\s+часть\s+\d+"),
+        ("document_type", r"\b(?:ПРИКАЗ|Приказ|АКТ|Акт|ОТЧ[ЕЁ]Т|Отч[её]т|Служебное\s+письмо)\b"),
+        ("document_date", r"\b\d{2}\.\d{2}\.\d{4}\b"),
+        ("registration_number", r"№\s*[\w\-/\\]+"),
+        ("access_restriction", r"Для\s+служебного\s+пользования"),
+        ("document_title", r"О\s+проведении\s+проверки"),
+    )
+    import re
+    for etype, pattern in patterns:
+        match = re.search(pattern, source, re.IGNORECASE if etype == "document_type" else 0)
+        if match:
+            value = match.group(0)
+            evidence = match.group(0)
+            entity = _base_entity(etype, value, evidence)
+            if etype == "document_date":
+                day, month, year = value.split(".")
+                entity["normalized_value"] = f"{year}-{month}-{day}"
+            entities.append(entity)
+    return entities
 
 
 def hash_bytes(data: bytes) -> str:
@@ -205,10 +229,42 @@ def _request_images(payload: dict) -> list[str]:
     return images
 
 
+def title_for_request(user_text: str) -> str:
+    source = user_text.split("Source text:\n", 1)[-1].split("\n\nExtract the exact printed title", 1)[0]
+    lines = source.splitlines()
+    title_lines: list[str] = []
+    ignored = re.compile(
+        r"^(?:#+\s*)?(?:Министерство|Федеральная\s+служба|воинская\s+часть|Для\s+служебного\s+пользования|"
+        r"УТВЕРЖДАЮ|СОГЛАСОВАНО|ПРИКАЗ|АКТ|ОТЧ[ЕЁ]Т|Служебное\s+письмо|УДК\s+\S+|"
+        r"№\s*\S+|г\.\s*\S+|\d{2}\.\d{2}\.\d{4})",
+        re.IGNORECASE,
+    )
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            if title_lines:
+                break
+            continue
+        if ignored.match(stripped):
+            continue
+        candidate = re.sub(r"^#{1,6}\s+", "", stripped)
+        if len(candidate) > 140 or candidate.endswith((".", "!", "?")):
+            if title_lines:
+                break
+            continue
+        title_lines.append(candidate)
+        if len(title_lines) >= 4:
+            break
+    title = "\n".join(title_lines)
+    return json.dumps({"title": title, "evidence": title}, ensure_ascii=False)
+
+
 def _detect_kind(system: str, user_text: str) -> str:
     haystack = f"{system}\n{user_text}"
     if any(marker in haystack for marker in LAYOUT_SYSTEM_MARKERS):
         return "layout"
+    if any(marker in haystack for marker in TITLE_MARKERS):
+        return "title"
     if any(marker in haystack for marker in MARKDOWN_SYSTEM_MARKERS):
         return "markdown"
     if any(marker in haystack for marker in ANNOTATION_MARKERS):
@@ -298,10 +354,12 @@ def make_handler(state: StubState):
 
             if kind == "layout":
                 content = layout_for_images(images)
+            elif kind == "title":
+                content = title_for_request(user_text)
             elif kind == "markdown":
                 content = markdown_for_images(images)
             elif kind == "entities":
-                content = json.dumps({"entities": ENTITIES}, ensure_ascii=False)
+                content = json.dumps({"entities": entities_for_text(user_text)}, ensure_ascii=False)
             elif kind == "visio_diagram":
                 content = visio_diagram_for_images(images)
             else:
