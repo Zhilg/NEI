@@ -115,6 +115,19 @@ def _source_text(input_root: Path | None, source: str, location: str, issues: li
     return None
 
 
+def _input_sources(input_root: Path) -> set[str]:
+    """Return the same ordinary document files that the batch worker accepts."""
+    from idp.worker import IGNORED_EXTENSIONS, SUPPORTED_EXTENSIONS
+
+    return {
+        path.relative_to(input_root).as_posix()
+        for path in input_root.rglob("*")
+        if path.is_file()
+        and path.suffix.lower() in SUPPORTED_EXTENSIONS
+        and path.suffix.lower() not in IGNORED_EXTENSIONS
+    }
+
+
 def validate_output(
     output_root: Path,
     *,
@@ -308,7 +321,26 @@ def validate_output(
         wanted = expected_summary["expected_entity_types"]
         expected_summary["entity_type_recall"] = round(expected_summary["found_entity_types"] / wanted, 4) if wanted else 0.0
 
+    input_sources: set[str] | None = None
+    if input_root is not None:
+        input_sources = _input_sources(input_root)
+        actual_sources = set(by_source)
+        for source in sorted(input_sources - actual_sources):
+            issues.append(_issue(
+                "run.input_not_processed", "error",
+                "Исходный файл не имеет итоговой записи обработки", f"input:{source}",
+            ))
+        for source in sorted(actual_sources - input_sources):
+            issues.append(_issue(
+                "run.source_not_in_input", "error",
+                "Запись результата не соответствует файлу во входном каталоге", f"record:{source}",
+            ))
+
     summary = summarize_issues(issues)
+    successful_sources = sum(
+        any(record.get("status") in {"ok", "skip"} for record in bucket["records"])
+        for bucket in by_source.values()
+    )
     return {
         "status": "failed" if has_blocking_issues(issues) else "ok",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -316,6 +348,8 @@ def validate_output(
         "expected_mode": mode or "auto",
         "records_total": len(records),
         "sources": len(by_source),
+        "input_sources": len(input_sources) if input_sources is not None else None,
+        "successful_sources": successful_sources,
         "txt_files": len(referenced_txt),
         "entity_files": len(referenced_entities),
         "errors": summary["errors"],

@@ -76,6 +76,28 @@ def test_validator_accepts_consistent_output_and_expected_manifest(tmp_path: Pat
     assert report["expected"]["entity_type_recall"] == 1.0
 
 
+def test_validator_rejects_missing_and_unexpected_input_sources(tmp_path: Path):
+    output = tmp_path / "output"
+    input_root = tmp_path / "input"
+    input_root.mkdir()
+    _write_valid_output(output)
+    (input_root / "doc.txt").write_text("Название\n\nОсновное содержание документа.", encoding="utf-8")
+    (input_root / "missing.pdf").write_bytes(b"coverage is checked without OCR")
+    (input_root / "ignored.css").write_text("not a document", encoding="utf-8")
+
+    report = validate_output(output, input_root=input_root)
+
+    assert report["status"] == "failed"
+    assert report["input_sources"] == 2
+    assert report["successful_sources"] == 1
+    assert "run.input_not_processed" in {issue["code"] for issue in report["issues"]}
+
+    (input_root / "doc.txt").unlink()
+    (input_root / "missing.pdf").unlink()
+    report = validate_output(output, input_root=input_root)
+    assert "run.source_not_in_input" in {issue["code"] for issue in report["issues"]}
+
+
 def test_validator_detects_bad_text_schema_names_and_orphans(tmp_path: Path):
     output = tmp_path / "output"
     _write_valid_output(output)
