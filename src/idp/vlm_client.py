@@ -461,7 +461,15 @@ def _document_text_source_span(source_text: str, value: str) -> str | None:
         if len(_normalized_with_mapping(line)[0]) >= 20
     ]
     if len(fragments) < 2:
-        return None
+        grounded = [
+            span for line in value.splitlines()
+            if len(line.strip()) >= 3
+            and (span := _source_span(source_text, line.strip())) is not None
+        ]
+        # Короткая схема может состоять из заголовка и меток, каждая из которых
+        # встречается в отдельной таблице OCR. Выбираем самый содержательный
+        # точный фрагмент, а не выдумываем непрерывную цитату из разных мест.
+        return max(grounded, key=len) if grounded else None
     normalized_source, offsets = _normalized_with_mapping(source_text)
     normalized_fragments = [_normalized_with_mapping(line)[0] for line in fragments]
     first_match = next(

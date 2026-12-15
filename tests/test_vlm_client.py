@@ -328,6 +328,17 @@ def test_ensure_document_text_skips_changed_title_and_falls_back_to_raw_ocr():
     fallback = ensure_document_text_entity([], source_text=source, clean_text=short_clean)
     assert fallback == []
 
+    schematic_source = (
+        "Приложение Б\n\n| Литера | Масса | Система АПЧМ СОЦ |\n"
+        "| Разраб. | Иванов | Схема электрическая функциональная |"
+    )
+    schematic = ensure_document_text_entity(
+        [], source_text=schematic_source,
+        clean_text="Приложение Б\n\nСистема АПЧМ СОЦ",
+    )
+    assert schematic[0]["value"] == "Система АПЧМ СОЦ"
+    assert schematic[0]["evidence"] == "Система АПЧМ СОЦ"
+
     changed = ensure_document_text_entity(
         [], source_text=source,
         clean_text="Очищенный текст документа без совпадающих длинных строк, но с достаточным числом слов.",
