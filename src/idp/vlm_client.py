@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -462,11 +463,22 @@ def _document_text_source_span(source_text: str, value: str) -> str | None:
     if len(fragments) < 2:
         return None
     normalized_source, offsets = _normalized_with_mapping(source_text)
-    first, _ = _normalized_with_mapping(fragments[0])
-    last, _ = _normalized_with_mapping(fragments[-1])
-    first_pos = normalized_source.find(first)
-    last_pos = normalized_source.rfind(last)
-    if first_pos < 0 or last_pos < 0 or last_pos <= first_pos:
+    normalized_fragments = [_normalized_with_mapping(line)[0] for line in fragments]
+    first_match = next(
+        ((position, fragment) for fragment in normalized_fragments
+         if (position := normalized_source.find(fragment)) >= 0),
+        None,
+    )
+    last_match = next(
+        ((position, fragment) for fragment in reversed(normalized_fragments)
+         if (position := normalized_source.rfind(fragment)) >= 0),
+        None,
+    )
+    if first_match is None or last_match is None:
+        return None
+    first_pos, _ = first_match
+    last_pos, last = last_match
+    if last_pos <= first_pos:
         return None
     start = offsets[first_pos]
     end = offsets[last_pos + len(last) - 1] + 1
@@ -533,6 +545,14 @@ def ensure_document_text_entity(
     if any(entity.get("type") == "document_text" for entity in entities):
         return entities
     body_span = _document_text_source_span(source_text, clean_text)
+    confidence = 0.8
+    if body_span is None and source_text.strip() and len(re.findall(r"[A-Za-zА-Яа-яЁё]{2,}", clean_text)) >= 8:
+        # Длинный OCR может настолько изменить переносы и таблицы после очистки,
+        # что даже граничные строки не совпадают. Не выдумываем содержание:
+        # сохраняем весь уже полученный исходный OCR как точное evidence.
+        # Это касается только entity-ветки; TXT остаётся очищенным отдельно.
+        body_span = source_text.strip()
+        confidence = 0.5
     if body_span is None:
         return entities
     entities.append({
@@ -542,7 +562,7 @@ def ensure_document_text_entity(
         "page": max(1, page),
         "paragraph": 0,
         "evidence": body_span,
-        "confidence": 0.8,
+        "confidence": confidence,
         "handwritten": "[HANDWRITTEN:" in body_span,
     })
     return entities
@@ -928,13 +948,27 @@ def normalize_entities(entities: list[dict], document_type: str = "other") -> li
         if etype not in entity_type_names():
             continue
         norm_value = entity.get("normalized_value")
-        if etype == "document_date" and not norm_value:
+        if etype == "document_date":
             match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", value)
             if match:
-                day, month, year = match.groups()
-                norm_value = f"{year}-{month}-{day}"
+                day, month, year = map(int, match.groups())
+                try:
+                    norm_value = date(year, month, day).isoformat()
+                except ValueError:
+                    # Несуществующую дату в value отдельно отловит quality.
+                    norm_value = None
+            elif norm_value:
+                try:
+                    norm_value = date.fromisoformat(str(norm_value)).isoformat()
+                except ValueError:
+                    # normalized_value — производное необязательное поле. Не
+                    # выбрасываем подтверждённую источником дату из-за ошибки
+                    # модели в нормализации; исходные value/evidence сохраняем.
+                    norm_value = None
         if norm_value:
             entity["normalized_value"] = norm_value
+        else:
+            entity["normalized_value"] = None
         normalized.append(entity)
     return normalized
 

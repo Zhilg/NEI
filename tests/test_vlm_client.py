@@ -14,6 +14,7 @@ from idp.vlm_client import (
     _process_entity,
     ensure_document_text_entity,
     extract_paragraphs,
+    normalize_entities,
     reconstruct_markdown,
     strip_bbox_annotations,
     with_feedback,
@@ -296,3 +297,43 @@ def test_ensure_document_text_entity_uses_clean_content_boundaries():
     assert body["type"] == "document_text"
     assert body["value"] == clean
     assert body["evidence"] == clean
+
+
+
+def test_ensure_document_text_skips_changed_title_and_falls_back_to_raw_ocr():
+    source = (
+        "ПЕЧАТНЫЙ ЗАГОЛОВОК\n\nПервый содержательный абзац документа.\n\n"
+        "Последний содержательный абзац документа."
+    )
+    clean = (
+        "Изменённый заголовок, которого не было в OCR\n\n"
+        "Первый содержательный абзац документа.\n\n"
+        "Последний содержательный абзац документа."
+    )
+    entities = ensure_document_text_entity([], source_text=source, clean_text=clean)
+    assert entities[0]["value"] == source[source.index("Первый"):]
+    assert entities[0]["evidence"] == entities[0]["value"]
+
+    short_clean = "Короткий текст."
+    fallback = ensure_document_text_entity([], source_text=source, clean_text=short_clean)
+    assert fallback == []
+
+    changed = ensure_document_text_entity(
+        [], source_text=source,
+        clean_text="Очищенный текст документа без совпадающих длинных строк, но с достаточным числом слов.",
+    )
+    assert changed[0]["value"] == source
+    assert changed[0]["evidence"] == source
+    assert changed[0]["confidence"] == 0.5
+
+
+def test_document_date_normalized_value_recomputed_or_discarded():
+    corrected = normalize_entities([{
+        "type": "document_date", "value": "14.12.2026", "normalized_value": "2026-12-32",
+    }])
+    assert corrected[0]["normalized_value"] == "2026-12-14"
+
+    unparsed = normalize_entities([{
+        "type": "document_date", "value": "декабрь 2026", "normalized_value": "31.12.2026",
+    }])
+    assert unparsed[0]["normalized_value"] is None
