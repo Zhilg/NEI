@@ -908,18 +908,26 @@ def reduce_standalone_title_page(text: str, title: str) -> str:
     if len(text) > 5000 or not title.strip():
         return text
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text.strip()) if part.strip()]
-    if not any(_THESIS_KIND_RE.fullmatch(part) for part in paragraphs):
+    kinds = [
+        line.strip() for part in paragraphs for line in part.splitlines()
+        if _THESIS_KIND_RE.fullmatch(line.strip())
+    ]
+    if not kinds:
         return text
     normalize = lambda value: " ".join(value.split()).casefold()
     normalized_title = normalize(title)
-    title_parts = [part for part in paragraphs if normalized_title in normalize(part)]
+    title_parts = [
+        "\n".join(
+            line for line in part.splitlines()
+            if not _THESIS_KIND_RE.fullmatch(line.strip())
+        ).strip()
+        for part in paragraphs if normalized_title in normalize(part)
+    ]
     if not title_parts:
         return text
-    kept = [
-        part for part in paragraphs
-        if _THESIS_KIND_RE.fullmatch(part) or normalized_title in normalize(part)
-    ]
-    return "\n\n".join(kept)
+    # OCR часто не ставит пустую строку между видом работы и её названием.
+    # Поэтому вид ищем по отдельной строке, а печатное название — по абзацу.
+    return "\n\n".join([kinds[0], title_parts[0]])
 
 
 def ensure_title_in_text(text: str, title: str) -> str:

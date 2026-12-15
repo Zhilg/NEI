@@ -673,6 +673,9 @@ def test_standalone_thesis_title_page_keeps_only_kind_and_printed_title():
     assert cleaned == "МАГИСТЕРСКАЯ ДИССЕРТАЦИЯ\n\n" + title
     assert not has_blocking_issues(validate_document_text(cleaned))
 
+    joined = raw.replace("МАГИСТЕРСКАЯ ДИССЕРТАЦИЯ\n\n", "МАГИСТЕРСКАЯ ДИССЕРТАЦИЯ\n")
+    assert reduce_standalone_title_page(to_plain_text(joined), title) == cleaned
+
 
 def test_scientific_signatures_legal_tails_and_markdown_bullets_removed():
     raw = (
