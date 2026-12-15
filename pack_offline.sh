@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Собрать офлайн-комплект из Git HEAD, Docker-образов и локальных весов Qwen4.
+# Собрать офлайн-комплект для exFAT/NTFS из Git HEAD, образов и весов Qwen4.
 # Скрипт ничего не скачивает: transfer/models/qwen4_fp8 должен уже существовать.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,15 +37,15 @@ cp -a "$ROOT/transfer/models/qwen4_fp8" "$WORK/transfer/models/"
 rm -rf "$WORK/transfer/models/qwen4_fp8/.cache" \
   "$WORK/transfer/models/qwen4_fp8/hf-cache"
 
-echo "==> Docker-образы; части по 3500 MiB..."
+echo "==> Docker-образы; единый архив для exFAT/NTFS..."
 "${DOCKER[@]}" save local/idp-app:latest local/vllm-vl:latest \
-  | gzip -1 | split -d -a 2 -b 3500m - "$WORK/images/nei-images.tar.gz.part-"
+  | gzip -1 > "$WORK/images/nei-images.tar.gz"
 
 echo "==> Проверка gzip и SHA-256..."
-cat "$WORK"/images/nei-images.tar.gz.part-* | gzip -t
+gzip -t "$WORK/images/nei-images.tar.gz"
 (
   cd "$WORK/images"
-  sha256sum nei-images.tar.gz.part-* > SHA256SUMS
+  sha256sum nei-images.tar.gz > SHA256SUMS
 )
 
 mkdir -p "$(dirname "$OUT")"

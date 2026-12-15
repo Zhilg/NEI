@@ -16,8 +16,9 @@
 Выполнять из корня распакованного комплекта:
 
 ```bash
-# Загрузка образов без интернета; части по 3500 MiB совместимы с FAT32
-cat images/nei-images.tar.gz.part-* | gzip -dc | docker load
+# Проверка и загрузка единого архива образов без интернета
+gzip -t images/nei-images.tar.gz
+gzip -dc images/nei-images.tar.gz | docker load
 
 # Каталоги входа/выхода и проверка включённых в комплект весов
 mkdir -p data/input data/output

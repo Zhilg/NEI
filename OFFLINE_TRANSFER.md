@@ -18,27 +18,29 @@
 ```text
 NEI-offline-2gpu/
 ├── images/
-│   ├── nei-images.tar.gz.part-00  # части по 3500 MiB для FAT32
-│   ├── nei-images.tar.gz.part-01
+│   ├── nei-images.tar.gz          # единый архив обоих образов для exFAT/NTFS
 │   └── SHA256SUMS
 ├── src/ scripts/ tests/ infra/ config/ docs/
-├── data/input/ data/output/       # входы и результаты прогонов
+├── data/input/ data/output/       # рабочие каталоги для новых документов
+├── data/test_run_50/input/        # все 50 исходных PDF тестового прогона
+├── data/test_run_50/output_all/   # ровно 50 результатов, TXT и JSON
+├── data/test_run_50/run_all.log   # журнал обработки
 ├── transfer/models/qwen4_fp8/     # рабочие веса Qwen4, около 57 ГБ
 ├── COMMIT.txt
 └── docs/OFFLINE_2GPU.md
 ```
 
-Количество частей образа определяется их фактическим размером; `part-02` и следующие создаются при необходимости.
+Комплект рассчитан на exFAT/NTFS; единый архив образов больше 4 ГБ на FAT32 не помещается.
 
 ## Быстрый запуск
 
 Выполнять из корня комплекта:
 
 ```bash
-# Проверка частей и загрузка двух образов
+# Проверка и загрузка двух образов из единого архива
 (cd images && sha256sum -c SHA256SUMS)
-cat images/nei-images.tar.gz.part-* | gzip -t
-cat images/nei-images.tar.gz.part-* | gzip -dc | docker load
+gzip -t images/nei-images.tar.gz
+gzip -dc images/nei-images.tar.gz | docker load
 
 # Проверить включённые в комплект веса
 test -f transfer/models/qwen4_fp8/config.json
@@ -69,4 +71,4 @@ docker build -t local/vllm-vl:latest -f infra/dockerfiles/vllm-vl/Dockerfile .
 ./pack_offline.sh /путь/к/idp_offline.tar.gz
 ```
 
-`pack_offline.sh` использует `git archive HEAD`, экспортирует оба образа, делит их на части по 3 500 MiB, проверяет gzip и создаёт SHA-256. Скрипт копирует локальные веса из `transfer/models/qwen4_fp8`, но ничего не скачивает. Для незафиксированных изменений сначала создайте коммит.
+`pack_offline.sh` использует `git archive HEAD`, экспортирует оба образа в один `nei-images.tar.gz`, проверяет gzip и создаёт SHA-256. Скрипт копирует локальные веса из `transfer/models/qwen4_fp8`, но ничего не скачивает. Для незафиксированных изменений сначала создайте коммит.
