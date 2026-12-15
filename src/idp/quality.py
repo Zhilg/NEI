@@ -246,6 +246,11 @@ def validate_entities(
             # всё evidence и создать ложное несоответствие значения.
             normalized_evidence = _normalize_match(to_plain_text(evidence))
             normalized_value = _normalize_match(to_plain_text(value))
+            if etype == "document_title":
+                # OCR/VLM may quote the printed title in evidence while the
+                # content-only TXT carries the same title without quotes.
+                normalized_evidence = normalized_evidence.strip('"«»“”')
+                normalized_value = normalized_value.strip('"«»“”')
         else:
             normalized_evidence = _normalize_match(evidence)
             normalized_value = _normalize_match(value)

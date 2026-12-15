@@ -213,6 +213,27 @@ def test_pdf_evidence_checked_against_ocr_derived_txt_not_text_layer(tmp_path: P
     assert "entities.source_unavailable" not in {issue["code"] for issue in report["issues"]}
 
 
+def test_pdf_quoted_title_evidence_matches_unquoted_clean_title(tmp_path: Path):
+    output = tmp_path / "output"
+    input_root = tmp_path / "input"
+    input_root.mkdir()
+    _write_valid_output(output)
+    _change_source_to_pdf(output)
+    (input_root / "doc.pdf").write_bytes(b"OCR is never replaced by the text layer")
+    payload_path = output / "entities" / "Название.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["entities"][0]["evidence"] = '"Название"'
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    report = validate_output(output, input_root=input_root)
+
+    assert report["status"] == "ok", report["issues"]
+    payload["entities"][0]["evidence"] = '"Выдуманное название"'
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    report = validate_output(output, input_root=input_root)
+    assert "entity.evidence_not_in_source" in {issue["code"] for issue in report["issues"]}
+
+
 def test_pdf_cleaned_evidence_still_rejects_unverified_value(tmp_path: Path):
     output = tmp_path / "output"
     _write_valid_output(output)

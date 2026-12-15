@@ -263,7 +263,7 @@ _SIGNATURE_LINE_RE = re.compile(
     r"^(?:[А-ЯЁ]\.\s*){1,2}[А-ЯЁ][а-яё-]+$|^[А-ЯЁ][а-яё-]+\s+(?:[А-ЯЁ]\.\s*){1,2}$"
 )
 _COMMITTEE_SIGNATURE_RE = re.compile(
-    r"^(?:председатель|члены)\s+комиссии(?:\s*:.*|\s*)$", re.IGNORECASE,
+    r"^(?:председатель|члены)\s+комиссии\b.*$", re.IGNORECASE,
 )
 _HANDWRITTEN_SIGNATURE_LINE_RE = re.compile(
     r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|signature\b)\s*.*$",
@@ -854,6 +854,9 @@ def to_plain_text(text: str) -> str:
     text = _strip_service_requisites(text)
     text = _strip_admin_header_blocks(text)
     text = _strip_front_matter(text)
+    # Removing a long header/front matter can move a signature block into the
+    # real tail of the document, so repeat the same conservative tail pass.
+    text = _strip_service_requisites(text)
     out: list[str] = []
     in_code_fence = False
     skip_revision_number = False
