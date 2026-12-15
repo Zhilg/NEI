@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from idp.plaintext import to_plain_text
+from idp.plaintext import ensure_title_in_text, to_plain_text
 from idp.quality import (
     has_blocking_issues,
     validate_document_text,
@@ -446,3 +446,32 @@ def test_unclosed_handwritten_annotation_keeps_its_text():
     assert "[HANDWRITTEN:" not in cleaned
     assert "5000" in cleaned
     assert "рублей указано в тексте." in cleaned
+
+
+def test_expert_conclusion_service_dates_and_signatures_are_removed():
+    raw = (
+        "(г. Пенза)\nА. Цаплюк\n« 7 » 06 2018 г.\n\n"
+        "ЗАКЛЮЧЕНИЕ\nо возможности открытого опубликования учебного пособия\n\n"
+        "Экспертная комиссия провела экспертизу материалов.\n\n"
+        "Заключение: материалы могут быть открыто опубликованы.\n\n"
+        "Председатель комиссии:\nЗаместитель начальника филиала по учебной работе\n"
+        "г.п.\n« 05 » 06 2018 г."
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert cleaned.startswith("ЗАКЛЮЧЕНИЕ")
+    assert "Экспертная комиссия провела экспертизу материалов." in cleaned
+    assert "Заключение: материалы могут быть открыто опубликованы." in cleaned
+    for forbidden in ("Пенза", "Цаплюк", "2018 г.", "Председатель", "г.п."):
+        assert forbidden not in cleaned
+
+
+def test_source_grounded_title_is_restored_to_clean_content_once():
+    title = "О выплате выходного пособия"
+    text = "В соответствии с законом приказываю:\n\n1. Выплачивать пособие."
+
+    restored = ensure_title_in_text(text, title)
+
+    assert restored == f"{title}\n\n{text}"
+    assert ensure_title_in_text(restored, title) == restored

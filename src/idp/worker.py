@@ -36,7 +36,7 @@ from idp.document_classifier import detect_document_type
 from idp.docx_converter import extract_docx_text
 from idp.entity_export import EntityExporter
 from idp.html_converter import extract_html_text, convert_html_folder_to_markdown
-from idp.plaintext import to_plain_text, plan_merge, merge_parts, extract_title
+from idp.plaintext import ensure_title_in_text, to_plain_text, plan_merge, merge_parts, extract_title
 from idp.quality import (
     has_blocking_issues,
     summarize_issues,
@@ -611,6 +611,7 @@ class Worker:
                 clean_text = to_plain_text(raw_text)
                 doc_page = int(raw_doc.get("page", 1) or 1)
                 title_info = await self._title_for_document(raw_text)
+                clean_text = ensure_title_in_text(clean_text, str(title_info.get("title") or ""))
                 doc = dict(raw_doc)
                 doc.update({
                     "raw_text": raw_text,
@@ -642,6 +643,8 @@ class Worker:
                                 "evidence": str(printed_title["evidence"]),
                                 "method": "vlm",
                             }
+                            clean_text = ensure_title_in_text(clean_text, str(title_info.get("title") or ""))
+                            doc["text"] = clean_text
                             doc.update(title_info)
                 documents.append(doc)
 

@@ -273,7 +273,7 @@ _APPROVAL_ORG_RE = re.compile(
     r"^(?:министерств[оа]|минобороны|федеральн(?:ая|ое|ый)\b).*$", re.IGNORECASE,
 )
 _APPROVAL_DATE_RE = re.compile(
-    r"^(?:м\.?\s*п\.?\s*)?«?\d{1,2}»?\s+\d{1,2}\s+\d{4}\s*г\.?$",
+    r"^(?:м\.?\s*п\.?\s*)?(?:«\s*\d{1,2}\s*»|\d{1,2})\s+\d{1,2}\s+\d{4}\s*г\.?$",
     re.IGNORECASE,
 )
 _IMPRINT_RE = re.compile(
@@ -395,12 +395,14 @@ def _strip_service_requisites(text: str) -> str:
             or re.match(r"^\[(?:государственный\s+герб|эмблема|печать|подпись)\b.*\]$", stripped, re.IGNORECASE)
             or re.match(r"^м\.?\s*п\.?$", stripped, re.IGNORECASE)
             or re.match(r"^(?:ПРИКАЗ|РАСПОРЯЖЕНИЕ|СЛУЖЕБНОЕ\s+ПИСЬМО)$", stripped)
+            or _APPROVAL_DATE_RE.match(stripped)
             or (index < 10 and _SIGNER_POSITION_RE.match(stripped))
+            or (index < 10 and _SIGNATURE_LINE_RE.match(stripped))
         ):
             remove.add(index)
-        elif _PLACE_RE.match(stripped) and index < 25 and (
-            stripped.lower().startswith("г.")
-            or stripped.casefold() in {
+        elif _PLACE_RE.match(stripped.strip("()")) and index < 25 and (
+            stripped.strip("()").lower().startswith("г.")
+            or stripped.strip("()").casefold() in {
                 "москва", "санкт-петербург", "новосибирск", "екатеринбург",
                 "нижний новгород", "казань", "самара", "ростов-на-дону",
             }
@@ -455,6 +457,8 @@ def _strip_service_requisites(text: str) -> str:
             or _SIGNATURE_LINE_RE.match(stripped)
             or _COMMITTEE_SIGNATURE_RE.match(stripped)
             or _HANDWRITTEN_SIGNATURE_LINE_RE.match(stripped)
+            or _APPROVAL_DATE_RE.match(stripped)
+            or re.fullmatch(r"г\.?\s*п\.?", stripped, re.IGNORECASE)
         ):
             remove.add(index)
         elif _SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140:
@@ -809,6 +813,17 @@ def _strip_repeated_trailing_parentheticals(text: str) -> str:
     if count < 2 or count >= len(paragraphs):
         return text
     return "\n\n".join(paragraphs[:-count]).strip()
+
+
+def ensure_title_in_text(text: str, title: str) -> str:
+    """Keep a source-grounded printed title in the content-only TXT."""
+    clean_title = to_plain_text(title).strip()
+    if not clean_title:
+        return text
+    normalize = lambda value: " ".join(value.split()).casefold()
+    if normalize(clean_title) in normalize(text):
+        return text
+    return f"{clean_title}\n\n{text}".strip()
 
 
 def to_plain_text(text: str) -> str:
