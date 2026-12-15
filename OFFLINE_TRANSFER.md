@@ -64,6 +64,18 @@ $DC run --rm --no-deps --entrypoint python worker \
 
 Результаты появляются в `data/output/txts`, `data/output/entities`, `data/output/results.jsonl` и `data/output/quality_report.json`.
 
+## Проверка включённого прогона 50 файлов
+
+```bash
+(cd data/test_run_50/input && sha256sum -c ../input_sha256sums.txt)
+(cd data/test_run_50/output_all && sha256sum -c ../output_sha256sums.txt)
+
+IDP_INPUT_HOST=../../data/test_run_50/input \
+IDP_OUTPUT_HOST=../../data/test_run_50/output_all \
+$DC run --rm --no-deps --entrypoint python worker \
+  scripts/validate_results.py --output /output --input /input --mode all
+```
+
 ## Повторная сборка комплекта на машине с Docker
 
 ```bash

@@ -36,6 +36,11 @@ echo "==> Локальные веса Qwen4, без кэшей загрузки.
 cp -a "$ROOT/transfer/models/qwen4_fp8" "$WORK/transfer/models/"
 rm -rf "$WORK/transfer/models/qwen4_fp8/.cache" \
   "$WORK/transfer/models/qwen4_fp8/hf-cache"
+(
+  cd "$WORK/transfer/models/qwen4_fp8"
+  find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
+    | sort -z | xargs -0 sha256sum > SHA256SUMS
+)
 
 echo "==> Docker-образы; единый архив для exFAT/NTFS..."
 "${DOCKER[@]}" save local/idp-app:latest local/vllm-vl:latest \
