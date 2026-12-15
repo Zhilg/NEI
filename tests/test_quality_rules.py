@@ -496,3 +496,31 @@ def test_signature_form_blocks_are_removed_from_act():
     assert "В соответствии с описанием рационализаторского предложения." in cleaned
     for forbidden in ("Председатель", "Члены комиссии", "подписи", "20 г.", "Приложение №"):
         assert forbidden not in cleaned
+
+
+def test_html_breaks_and_underlines_become_plain_content():
+    raw = "FICHA DE MATERIAL<br><br>Nº 45400<br>TIPO DE MATERIAL<br><br><u>ARMAMENTO</u>"
+
+    cleaned = to_plain_text(raw)
+
+    assert "<" not in cleaned and ">" not in cleaned
+    assert "Nº 45400" in cleaned
+    assert "ARMAMENTO" in cleaned
+    assert "text.html" in _codes(validate_document_text(raw))
+
+
+def test_reflowed_signature_fragments_and_position_tails_are_removed():
+    raw = (
+        "ЗАКЛЮЧЕНИЕ\n\nЭкспертная комиссия провела экспертизу.\n\n"
+        "Заключение: материалы могут быть открыто опубликованы.\n\n"
+        "к/р Иванов (воинское звание, подпись, фамилия, инициалы)\n\n"
+        "по учебной и научной работе (руководитель-эксперт)\n\n"
+        "подпись"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Экспертная комиссия провела экспертизу." in cleaned
+    assert "Заключение: материалы могут быть открыто опубликованы." in cleaned
+    assert "подпись" not in cleaned.lower()
+    assert "руководитель-эксперт" not in cleaned

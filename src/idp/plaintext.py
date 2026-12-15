@@ -274,6 +274,13 @@ _FORM_SIGNATURE_RE = re.compile(
 )
 _BLANK_FORM_DATE_RE = re.compile(r"^«\s*»\s*\d{2,4}\s*г\.?$", re.IGNORECASE)
 _FORM_IMPRINT_RE = re.compile(r"^приложение\s+№\s*\d+\s+к\s+инструкции\b.*$", re.IGNORECASE)
+_SIGNATURE_DETAILS_RE = re.compile(
+    r"^.*\((?:воинское\s+звание,\s*)?подпис[ьи]\b[^)]*\)\s*$", re.IGNORECASE,
+)
+_EXPERT_POSITION_FRAGMENT_RE = re.compile(
+    r"^(?:по\s+учебной\s+)?и\s+научной\s+работе\b.*\(руководитель-эксперт\)\s*$",
+    re.IGNORECASE,
+)
 _HANDWRITTEN_SIGNATURE_LINE_RE = re.compile(
     r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|signature\b)\s*.*$",
     re.IGNORECASE,
@@ -393,7 +400,7 @@ def _strip_service_requisites(text: str) -> str:
         is_tail = index >= tail_start
         if _IMPRINT_RE.match(stripped) and (is_head or is_tail):
             remove.add(index)
-        if _SIGNATURE_FORM_LINE_RE.match(stripped):
+        if _SIGNATURE_FORM_LINE_RE.match(stripped) or _SIGNATURE_DETAILS_RE.match(stripped):
             remove.add(index)
         if not is_head:
             continue
@@ -473,6 +480,8 @@ def _strip_service_requisites(text: str) -> str:
             or _FORM_SIGNATURE_RE.match(stripped)
             or _BLANK_FORM_DATE_RE.match(stripped)
             or _FORM_IMPRINT_RE.match(stripped)
+            or re.fullmatch(r"подпись\s*:?", stripped, re.IGNORECASE)
+            or _EXPERT_POSITION_FRAGMENT_RE.match(stripped)
         ):
             remove.add(index)
         elif _SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140:
@@ -845,6 +854,8 @@ def to_plain_text(text: str) -> str:
     if not text:
         return ""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</?(?:u|b|i|strong|em)(?:\s[^>]*)?>", "", text, flags=re.IGNORECASE)
     text = _strip_repeated_running_headers(text)
     text = text.replace("\f", "\n")
     # Склейка перенесённых слов («Пери-\нод» -> «Период») — до построчной
@@ -956,7 +967,7 @@ def to_plain_text(text: str) -> str:
     reflowed = _reflow(text.split("\n"))
     # OCR may split a signature role and its parenthetical across lines; the
     # pieces become recognizable only after paragraph reflow.
-    reflowed = [line for line in reflowed if not _SIGNATURE_FORM_LINE_RE.match(line.strip())]
+    reflowed = _strip_service_requisites("\n".join(reflowed)).split("\n")
     # Схлопываем серии пустых строк до одной, режем края.
     final: list[str] = []
     blank = False

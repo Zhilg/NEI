@@ -126,7 +126,7 @@ def validate_document_text(text: str, *, location: str = "text") -> list[dict]:
     if len(re.findall(r"[A-Za-zА-Яа-яЁё]{2,}", text)) < 2:
         issues.append(_issue("text.no_prose", "error", "В TXT нет значимого текстового содержания", location))
     patterns = (
-        ("text.html", r"<!--|<\/?(?:html|body|p|div|span|table)(?:\s|>)", "HTML или служебный комментарий"),
+        ("text.html", r"<!--|<\/?(?:html|body|p|div|span|table|br|u|b|i|strong|em)(?:\s|\/?>)", "HTML или служебный комментарий"),
         ("text.markdown", r"^#{1,6}\s+|\*\*[^*]+\*\*|```", "Markdown-разметка"),
         ("text.base64", r"data:image/[^\s]+;base64,|^[A-Za-z0-9+/]{160,}={0,3}$", "Base64-вложение"),
         ("text.image_annotation", r"\[(?:Image|HANDWRITTEN):|^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", "Служебная VLM-аннотация"),
