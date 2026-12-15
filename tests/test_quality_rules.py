@@ -635,6 +635,28 @@ def test_technical_document_number_sheet_and_unit_metadata_removed():
 
 
 
+def test_engineering_stamp_removed_after_many_diagram_labels():
+    labels = "\n\n".join(f"Блок {index}" for index in range(1, 36))
+    raw = (
+        labels + "\n\n"
+        "| Изм | Лист | № докум. | Подп. | Дата | Система АПЧМ СОЦ | Литера | Масса | Масштаб |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| Разраб. | | Навродский | | 18.05 | Схема электрическая функциональная | У | | |\n"
+        "| Пров. | | Сеньков | | 22.05 | | | | |\n"
+        "| | | | | | | Лист | Листов 1 | |\n"
+        "| Утв. | | Уласень | | 23.05 | | 11 каф. | | |\n"
+        "| | | | | | | 354 уч. взвод | | |\n\n"
+        "ВА ВПВО ВС РФ.11.05.0211.268 Э2"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Блок 1" in cleaned and "Блок 35" in cleaned
+    for forbidden in ("Изм", "Разраб.", "Пров.", "Утв.", "Листов", "11 каф.", "354 уч.", "ВА ВПВО"):
+        assert forbidden not in cleaned
+    assert not has_blocking_issues(validate_document_text(cleaned))
+
+
 def test_standalone_thesis_title_page_keeps_only_kind_and_printed_title():
     raw = (
         "Военный университет имени князя Александра Невского\n\n"

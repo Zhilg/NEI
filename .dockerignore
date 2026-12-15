@@ -14,3 +14,4 @@ transfer
 alembic
 .kilo
 data
+.ssh_diagnostics

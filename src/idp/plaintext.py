@@ -294,10 +294,11 @@ _TECHNICAL_DOCUMENT_METADATA_RE = re.compile(
     re.IGNORECASE,
 )
 _TECHNICAL_STAMP_TABLE_RE = re.compile(
-    r"^\s*\|?\s*литера(?:\s*\|\s*|\s+)масса", re.IGNORECASE | re.MULTILINE,
+    r"^\s*\|?\s*(?:литера(?:\s*\|\s*|\s+)масса|изм\s*\|.*\|?\s*литера\s*\|)",
+    re.IGNORECASE | re.MULTILINE,
 )
 _TECHNICAL_TITLE_STAMP_RE = re.compile(
-    r"^(?:изм\s+лист\s+№\s*докум\.?\s+подп\.?\s+дата|"
+    r"^(?:изм\s+лист\s+№\s*докум\.?\s+подп\.?\s+дата.*|"
     r"(?:разраб\.?|пров\.?|утв\.?)\s+\S+.*)$",
     re.IGNORECASE,
 )
@@ -997,11 +998,11 @@ def _to_plain_text_once(text: str) -> str:
         semantic = _flatten_line(s)
         if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_INFO_RE.match(semantic):
             continue
-        if not in_code_fence and head_lines < 30 and _TECHNICAL_DOCUMENT_METADATA_RE.match(semantic):
+        if not in_code_fence and (head_lines < 30 or has_technical_stamp) and _TECHNICAL_DOCUMENT_METADATA_RE.match(semantic):
             continue
         if has_technical_stamp and head_lines < 30 and re.fullmatch(r"[A-ZА-ЯЁ]", semantic):
             continue  # значение «Литера» из разобранной таблицы технического штампа
-        if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_STAMP_RE.match(semantic):
+        if not in_code_fence and (head_lines < 30 or has_technical_stamp) and _TECHNICAL_TITLE_STAMP_RE.match(semantic):
             continue
         if not in_code_fence and head_lines < 30 and _MAIN_TITLE_BLOCK_RE.match(semantic):
             title_parts = [
