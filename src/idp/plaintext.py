@@ -954,6 +954,9 @@ def to_plain_text(text: str) -> str:
     text = strip_references(text)
     # Склейка разорванных колонкой строк в абзацы.
     reflowed = _reflow(text.split("\n"))
+    # OCR may split a signature role and its parenthetical across lines; the
+    # pieces become recognizable only after paragraph reflow.
+    reflowed = [line for line in reflowed if not _SIGNATURE_FORM_LINE_RE.match(line.strip())]
     # Схлопываем серии пустых строк до одной, режем края.
     final: list[str] = []
     blank = False
