@@ -95,7 +95,7 @@ def test_validator_detects_bad_text_schema_names_and_orphans(tmp_path: Path):
     assert report["status"] == "failed"
     assert {
         "text.service_header", "entities.schema_version", "entity.unknown_type",
-        "artifact.unreferenced_txt", "entities.source_unavailable",
+        "entity.evidence_not_in_source", "artifact.unreferenced_txt",
     } <= codes
 
 
@@ -160,3 +160,60 @@ def test_expected_entities_mode_does_not_require_txt(tmp_path: Path):
     assert report["status"] == "ok", report["issues"]
     assert report["expected"]["required_snippets"] == 0
     assert report["expected"]["entity_type_recall"] == 1.0
+
+
+def _change_source_to_pdf(output: Path) -> None:
+    payload_path = output / "entities" / "Название.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["source"] = "doc.pdf"
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    record_path = output / "results.jsonl"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["file"] = "doc.pdf"
+    record_path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def test_pdf_evidence_checked_against_ocr_derived_txt_not_text_layer(tmp_path: Path):
+    output = tmp_path / "output"
+    input_root = tmp_path / "input"
+    input_root.mkdir()
+    _write_valid_output(output)
+    _change_source_to_pdf(output)
+    (input_root / "doc.pdf").write_bytes(b"not a real PDF and must never be parsed")
+    payload_path = output / "entities" / "Название.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["entities"][0]["evidence"] = "## Название"
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    report = validate_output(output, input_root=input_root)
+
+    assert report["status"] == "ok", report["issues"]
+    assert "entities.source_unavailable" not in {issue["code"] for issue in report["issues"]}
+
+
+def test_pdf_cleaned_evidence_still_rejects_unverified_value(tmp_path: Path):
+    output = tmp_path / "output"
+    _write_valid_output(output)
+    _change_source_to_pdf(output)
+    payload_path = output / "entities" / "Название.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["entities"][0]["evidence"] = "Выдуманное название"
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    report = validate_output(output)
+
+    assert "entity.evidence_not_in_source" in {issue["code"] for issue in report["issues"]}
+
+
+def test_pdf_service_entity_is_checked_by_value_not_removed_from_clean_txt(tmp_path: Path):
+    output = tmp_path / "output"
+    _write_valid_output(output)
+    _change_source_to_pdf(output)
+    payload_path = output / "entities" / "Название.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["entities"].append(_entity("signature", "И.Иванов"))
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    report = validate_output(output)
+
+    assert report["status"] == "ok", report["issues"]

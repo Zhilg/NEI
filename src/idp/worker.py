@@ -54,10 +54,10 @@ from idp.renderer import (
 from idp.rubricator import extract_rubricators
 from idp.result_writer import ResultWriter
 from idp.stats_writer import FileTimer, StatsWriter
-from idp.textlayer import extract_clean_text_layer
 from idp.txt_export import TxtExporter
 from idp.txt_normalize import clean_all_txts, clean_and_name_txts
 from idp.vlm_client import (
+    ensure_document_text_entity,
     extract_document_title,
     extract_entities_from_text,
     get_vl_endpoints,
@@ -484,7 +484,7 @@ class Worker:
         )
 
     async def _reconstruct_with_vlm(self, file_path: Path, relative: Path) -> tuple[str, int]:
-        """Текст для файла без текстового слоя: рендер страниц -> VLM markdown.
+        """Рендер страниц PDF/изображения -> VLM markdown, без текстового слоя.
 
         Возвращает ``(text, page_count)``.  Форматы, для которых VLM-фолбэк
         бессмыслен (DOCX/PPTX/HTML — они born-digital), дают пустой текст.
@@ -568,28 +568,21 @@ class Worker:
         )
 
         result: FileResult | None = None
-        used_textlayer = False
         try:
             if file_path.is_dir():
                 text = convert_html_folder_to_markdown(file_path)
                 pages = 1
             elif file_path.suffix.lower() == ".pdf":
-                # Текстовый слой PDF: чистый born-digital забираем сразу
-                # (секунды CPU), «отравленные» слои (битая кодировка,
-                # OCR-мусор) эвристика отсеивает — файл падает в VLM-ветку.
-                extracted = await asyncio.to_thread(extract_clean_text_layer, file_path)
-                if extracted is not None:
-                    text, pages = extracted
-                    used_textlayer = True
-                else:
-                    text, pages = "", 0
+                # PDF всегда OCR: встроенный текстовый слой не читаем даже
+                # при наличии чистого born-digital текста.
+                text, pages = "", 0
             else:
                 text, pages = await asyncio.to_thread(_extract_text, file_path)
             timer.pages = pages
 
             if not text.strip():
-                # Скан/PNG/JPEG/отравленный PDF: рендерим страницы и
-                # реконструируем текст через VLM — скипать нельзя.
+                # PDF/PNG/JPEG: рендерим страницы и реконструируем текст через
+                # VLM — скипать нельзя. Для PDF это единственный путь извлечения.
                 text, pages = await self._reconstruct_with_vlm(file_path, relative)
                 timer.pages = pages
 
@@ -628,6 +621,28 @@ class Worker:
                     doc["entities"] = await extract_entities_from_text(
                         raw_text, document_type=document_type,
                     )
+                    doc["entities"] = ensure_document_text_entity(
+                        doc["entities"], source_text=raw_text,
+                        clean_text=clean_text, page=doc_page,
+                    )
+                    if title_info.get("method") != "vlm":
+                        printed_title = next(
+                            (
+                                entity for entity in doc["entities"]
+                                if entity.get("type") == "document_title"
+                                and entity.get("value") and entity.get("evidence")
+                            ),
+                            None,
+                        )
+                        if printed_title is not None:
+                            # document_title получен VLM и уже подтверждён exact
+                            # evidence; он надёжнее эвристики, выбравшей адресата.
+                            title_info = {
+                                "title": str(printed_title["value"]),
+                                "evidence": str(printed_title["evidence"]),
+                                "method": "vlm",
+                            }
+                            doc.update(title_info)
                 documents.append(doc)
 
                 location = f"{relative}#doc{doc_idx + 1}"
@@ -664,8 +679,6 @@ class Worker:
                     "title_method": title_info.get("method", "fallback"),
                     "title_evidence": title_info.get("evidence", ""),
                 }
-                if used_textlayer:
-                    doc_result["source"] = "textlayer"
                 doc_results.append(doc_result)
 
             produced_txt: list[Path] = []

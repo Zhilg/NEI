@@ -1,0 +1,13 @@
+# Дополнение к local.yml для офлайн-сервера с двумя GPU.
+# Модель не входит в переносной комплект и монтируется с transfer/models.
+services:
+  vllm-vl:
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids:
+                - "${IDP_VLLM_VL_GPU_0:-0}"
+                - "${IDP_VLLM_VL_GPU_1:-1}"
+              capabilities: [gpu]

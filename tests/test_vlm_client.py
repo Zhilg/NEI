@@ -12,6 +12,7 @@ from idp.vlm_client import (
     _entity_items,
     _ground_entity_in_source,
     _process_entity,
+    ensure_document_text_entity,
     extract_paragraphs,
     reconstruct_markdown,
     strip_bbox_annotations,
@@ -203,6 +204,18 @@ def test_ground_document_text_handles_literal_escaped_newlines():
     assert grounded["evidence"] == source
 
 
+def test_ground_atomic_entity_replaces_literal_newline_in_value():
+    source = "№ 24\n(27 796)"
+    entity = {
+        "type": "registration_number",
+        "value": "№ 24\\n(27 796)",
+        "evidence": "не подтверждено",
+    }
+    grounded = _ground_entity_in_source(entity, source)
+    assert grounded["value"] == source
+    assert grounded["evidence"] == source
+
+
 def test_process_entity_tolerates_null_page_and_paragraph():
     entity = {
         "type": "document_title",
@@ -240,3 +253,46 @@ def test_collect_entities_drops_unverifiable_evidence():
         "confidence": 1.0,
     }]
     assert VlmClient._collect_entities(raw, "Настоящий текст", page=1) == []
+
+
+def test_ground_document_reference_keeps_exact_source_grammar():
+    source = "Руководствуясь Законом Российской Федерации от 21 июля 1993 г. № 5485-1 «О государственной тайне», комиссия установила порядок."
+    evidence = "Законом Российской Федерации от 21 июля 1993 г. № 5485-1 «О государственной тайне»"
+    entity = {
+        "type": "document_reference",
+        "value": "Закон Российской Федерации от 21 июля 1993 г. № 5485-1 «О государственной тайне»",
+        "evidence": evidence,
+    }
+    grounded = _ground_entity_in_source(entity, source)
+    assert grounded["value"] == evidence
+    assert grounded["evidence"] == evidence
+
+
+def test_ground_document_reference_does_not_substitute_another_number():
+    evidence = "Законом Российской Федерации от 21 июля 1993 г. № 5485-1"
+    entity = {
+        "type": "document_reference",
+        "value": "Закон Российской Федерации от 21 июля 1993 г. № 9999-9",
+        "evidence": evidence,
+    }
+    grounded = _ground_entity_in_source(entity, evidence)
+    assert grounded["value"] == entity["value"]
+
+
+def test_ensure_document_text_entity_uses_clean_content_boundaries():
+    source = (
+        "УТВЕРЖДАЮ\nД.Бачурин\n\nЗАКЛЮЧЕНИЕ\n\n"
+        "Первый содержательный абзац документа.\n\n"
+        "Последний содержательный абзац документа.\n\n"
+        "[HANDWRITTEN: signature] Руденкова Е.Г."
+    )
+    clean = (
+        "ЗАКЛЮЧЕНИЕ\n\nПервый содержательный абзац документа.\n\n"
+        "Последний содержательный абзац документа."
+    )
+    entities = ensure_document_text_entity([], source_text=source, clean_text=clean)
+    assert len(entities) == 1
+    body = entities[0]
+    assert body["type"] == "document_text"
+    assert body["value"] == clean
+    assert body["evidence"] == clean

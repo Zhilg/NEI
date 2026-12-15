@@ -108,3 +108,314 @@ def test_generic_periodical_issue_header_removed_and_rejected():
     cleaned = to_plain_text(header + "\n\n" + body)
     assert "Военный вестник" not in cleaned
     assert "Проверка подтвердила" in cleaned
+
+
+def test_real_newspaper_garbage_removed_and_rejected_before_cleaning():
+    dirty = (
+        "ПЯТНИЦА\n12\n"
+        "Газета Вооружённых Сил Российской Федерации выходит с 1 января 1924 года\n"
+        "# КРАСНАЯ ЗВЕЗДА\nМАРТ\n2022 г.\n(27 796)\n"
+        "# 2 ТВОИ ГЕРОИ, РОССИЯ\n4 марта 2022 № 24\n"
+        "ТВОИ ГЕРОИ, РОССИЯ\n"
+        "ǏǸǭǱǵǹǵǽ ǜǠǟǕǚ: Наши военнослужащие сражаются стойко.\n"
+        "Редакция газеты «Красная звезда»: 8(495)941-21-58\n"
+        "Отдел рекламы — 8(495)941-28-46\n"
+        "Типография АО «Красная Звезда»: 8(499)762-63-02\n"
+        "Следующий номер «Красной звезды» выйдет 9 марта 2022 года"
+    )
+    codes = _codes(validate_document_text(dirty))
+    assert {"text.broken_font", "text.page_marker", "text.newspaper_imprint"} <= codes
+    cleaned = to_plain_text(dirty)
+    assert "Наши военнослужащие сражаются стойко" in cleaned
+    for forbidden in ("ǏǸǭǱ", "ПЯТНИЦА", "Газета Вооружённых", "Редакция газеты",
+                      "Отдел рекламы", "Типография", "Следующий номер",
+                      "КРАСНАЯ ЗВЕЗДА", "ТВОИ ГЕРОИ", "МАРТ", "2022 г.",
+                      "27 796", "4 марта 2022"):
+        assert forbidden not in cleaned
+    assert not any(line.strip().isdigit() for line in cleaned.splitlines())
+    assert validate_document_text(cleaned) == []
+
+
+def test_legal_database_annotations_removed_without_losing_law_text():
+    dirty = (
+        "Статья 1. Предмет регулирования настоящего Федерального закона "
+        "См. комментарии к статье 1 настоящего Федерального закона "
+        "Настоящий Федеральный закон определяет правовое положение иностранных граждан.\n"
+        "См. предыдущую редакцию\n"
+        "Федеральным законом внесены изменения См. текст подпункта в предыдущей редакции\n"
+        "См. текст абзаца третьего пункта 5 статьи 5 "
+        "Не допускается продление срока временного пребывания иностранного гражданина.\n"
+        "Статья 32.1-1. См. комментарии к статье 32.1-1 настоящего Федерального закона "
+        "Действие настоящей статьи распространяется на указанных лиц.\n"
+        "См. Определение Конституционного Суда РФ от 2 марта 2006 г. N 55-О "
+        "Федеральным законом в пункт 1 внесены изменения.\n"
+        "См. текст главы III О миграционном учете иностранных граждан.\n"
+        "См. справку о международных договорах Российской Федерации о социальной защите граждан .\n"
+        "Информация об изменениях:\n"
+        "Пункт 9 изменен с 8 января 2019 г. - Федеральный закон от 27 декабря 2018 г. N\n"
+        "528-ФЗ\n"
+        "9. Для переоформления патента иностранный гражданин представляет документы.\n"
+        "Федеральным законом от 30 декабря 2015 г. N 466-ФЗ в пункт 1 статьи 5 внесены изменения\n"
+        "Следующее содержательное положение закона сохраняется."
+    )
+    assert "text.legal_annotation" in _codes(validate_document_text(dirty))
+    cleaned = to_plain_text(dirty)
+    assert "Настоящий Федеральный закон определяет правовое положение" in cleaned
+    assert "Федеральным законом внесены изменения" in cleaned
+    assert "Не допускается продление срока временного пребывания" in cleaned
+    assert "Действие настоящей статьи распространяется" in cleaned
+    assert "Федеральным законом в пункт 1 внесены изменения" in cleaned
+    assert "О миграционном учете иностранных граждан" in cleaned
+    assert "9. Для переоформления патента" in cleaned
+    assert "Следующее содержательное положение закона сохраняется" in cleaned
+    assert "528-ФЗ" not in cleaned
+    assert "Пункт 9 изменен" not in cleaned
+    assert "N 466-ФЗ" not in cleaned
+    assert "См. комментарии" not in cleaned
+    assert "См. предыдущую редакцию" not in cleaned
+    assert "См. текст" not in cleaned
+    assert "См. Определение" not in cleaned
+    assert "См. справку" not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_multiline_bold_markers_removed_without_losing_text():
+    dirty = "**САМООТВЕРЖЕННО\nРоссийские солдаты действуют мужественно**\n\nОсновной текст публикации."
+    cleaned = to_plain_text(dirty)
+    assert "**" not in cleaned
+    assert "САМООТВЕРЖЕННО" in cleaned
+    assert "Российские солдаты действуют мужественно" in cleaned
+    assert "Основной текст публикации" in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_emphasized_legal_annotations_removed_before_revision_matching():
+    dirty = (
+        "Статья 2. Основные понятия\n\n"
+        "Информация об изменениях:\n"
+        "*Пункт 1 изменен с 8 января 2019 г. - Федеральный закон от 27 декабря 2018 г. N 528-ФЗ*\n\n"
+        "*См. предыдущую редакцию*\n\n"
+        "1. В целях настоящего Федерального закона применяются основные понятия.\n\n"
+        "Федеральным законом от 30 декабря 2015 г. N 466-ФЗ в пункт 1 статьи 5 внесены изменения\n\n"
+        "Федеральным законом от 11 ноября 2003 г. N 141-ФЗ статья 5 дополнена пунктом 6\n\n"
+        "Статья 8 изменена с 1 ноября 2019 г. - Федеральный закон от 2 августа 2019 г. N 257-ФЗ\n\n"
+        "Постановлением Правительства РФ от 16 августа 2004 г. N 413 утверждены Правила использования миграционной карты\n\n"
+        "См. текст пункта в предыдущей редакции\n\n"
+        "См. справку о международных договорах Российской Федерации о социальной защите граждан\n\n"
+        "Федеральным законом от 1 января 2025 г. регулируется специальный порядок.\n\n"
+        "Содержательное положение закона сохраняется."
+    )
+    cleaned = to_plain_text(dirty)
+    assert "1. В целях настоящего Федерального закона" in cleaned
+    assert "Федеральным законом от 1 января 2025 г. регулируется специальный порядок" in cleaned
+    assert "Содержательное положение закона сохраняется" in cleaned
+    for forbidden in ("Пункт 1 изменен", "528-ФЗ", "См. предыдущую", "466-ФЗ", "141-ФЗ",
+                      "Статья 8 изменена", "Постановлением Правительства", "См. текст", "**"):
+        assert forbidden not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_legal_annotation_never_consumes_next_clause_number():
+    dirty = (
+        "См. текст пункта 3 статьи 36\n\n"
+        "4. Утратил силу с 1 января 2015 г.\n\n"
+        "См. текст пункта в предыдущей редакции\n\n"
+        "1. Иностранные граждане обязаны обратиться с заявлением.\n\n"
+        "3. Утратил силу с 1 января 2005 г."
+    )
+    cleaned = to_plain_text(dirty)
+    assert "4. Утратил силу с 1 января 2015 г." in cleaned
+    assert "1. Иностранные граждане обязаны обратиться" in cleaned
+    assert "3. Утратил силу с 1 января 2005 г." in cleaned
+    assert "См. текст" not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_law_signing_block_removed_but_body_president_kept():
+    dirty = (
+        "Статья 38. Вступление в силу\n\n"
+        "Настоящий Федеральный закон вступает в силу через три месяца.\n\n"
+        "Президент Российской Федерации В.Путин\n\n"
+        "Москва, Кремль\n\n25 июля 2002 года\n\nN 115-ФЗ"
+    )
+    assert "text.service_signature" in _codes(validate_document_text(dirty))
+    cleaned = to_plain_text(dirty)
+    assert "Настоящий Федеральный закон вступает в силу" in cleaned
+    assert "Президент Российской Федерации" not in cleaned
+    assert "Москва, Кремль" not in cleaned
+    assert "25 июля 2002 года" not in cleaned
+    assert "N 115-ФЗ" not in cleaned
+
+    body = to_plain_text("Статья 1. Полномочия\n\nПрезидент Российской Федерации издаёт указы.")
+    assert "Президент Российской Федерации издаёт указы" in body
+
+
+def test_approval_and_committee_signatures_removed_from_real_conclusion_layout():
+    raw = (
+        "# УТВЕРЖДАЮ\nВрио начальника ФГБУ «ГНМЦ»\nМинобороны России\n\n"
+        "Д.Бачурин\n\nм.п. «25» 04 2023 г.\n\n"
+        "# ЗАКЛЮЧЕНИЕ № 156\n"
+        "о возможности открытого опубликования программы для ЭВМ\n\n"
+        "Экспертная комиссия провела экспертизу материалов программы для ЭВМ.\n\n"
+        "Заключение: программа может быть открыто опубликована.\n\n"
+        "Члены комиссии: [HANDWRITTEN: signature] Заболотнов А.В.\n"
+        "[HANDWRITTEN: signature] Руденкова Е.Г."
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.startswith("ЗАКЛЮЧЕНИЕ № 156")
+    assert "Экспертная комиссия провела экспертизу" in cleaned
+    assert "программа может быть открыто опубликована" in cleaned
+    for forbidden in (
+        "УТВЕРЖДАЮ", "Врио начальника", "Минобороны", "Д.Бачурин",
+        "м.п.", "Члены комиссии", "signature", "Заболотнов", "Руденкова",
+    ):
+        assert forbidden not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_multiline_approval_position_does_not_leave_header_or_consume_title():
+    raw = (
+        "УТВЕРЖДАЮ\nВрио начальника Краснодарского высшего\n"
+        "военного училища\nполковник\n\n"
+        "[Image: signature: Handwritten signature of P. Kireev]\n\n"
+        "П.Киреев\n\n«[HANDWRITTEN: 21]» ноября 2024 г.\n\n"
+        "РЕШЕНИЕ\n\n## о размещении научно-информационных материалов\n\n"
+        "| № | Наименование |\n|---|---|\n| 1 | Учебное пособие |"
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.startswith("РЕШЕНИЕ")
+    assert "о размещении научно-информационных материалов" in cleaned
+    assert "Учебное пособие" in cleaned
+    for forbidden in ("Врио начальника", "военного училища", "полковник", "П.Киреев", "ноября 2024"):
+        assert forbidden not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_title_must_not_be_an_addressee_or_approval_requisite():
+    source = "Врио начальника ФГБУ «ГНМЦ»\n\nЗАКЛЮЧЕНИЕ\n\nТекст заключения."
+    issues = validate_title(
+        "Врио начальника ФГБУ «ГНМЦ»", source_text=source,
+        evidence="Врио начальника ФГБУ «ГНМЦ»", method="vlm",
+    )
+    assert "title.service_requisite" in _codes(issues)
+
+
+def test_substantive_source_requires_document_text_entity():
+    source = "Комиссия провела проверку материалов и подтвердила возможность открытого опубликования документа."
+    issues = validate_entities([], source_text=source)
+    assert "entities.document_text_missing" in _codes(issues)
+
+
+def test_independent_entity_check_does_not_clean_away_requisite_evidence():
+    body = "Комиссия провела проверку материалов и подтвердила возможность открытого опубликования документа."
+    entities = [
+        {
+            "type": "position", "value": "Члены комиссии",
+            "evidence": "Члены комиссии: [HANDWRITTEN: signature] Заболотнов А.В.",
+            "page": 1, "paragraph": 2, "confidence": 0.8, "handwritten": False,
+        },
+        {
+            "type": "document_text", "value": body, "evidence": body,
+            "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": False,
+        },
+        {
+            "type": "registration_number", "value": "156", "evidence": "ЗАКЛЮЧЕНИЕ № 156",
+            "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": True,
+        },
+    ]
+    assert validate_entities(entities, source_text=body, clean_evidence=True) == []
+
+
+def test_clean_text_evidence_mismatch_is_warning_but_source_mismatch_is_error():
+    body = "Комиссия проверила материалы и подтвердила возможность открытого опубликования документа."
+    entity = {
+        "type": "document_text", "value": body, "evidence": "Фрагмент OCR\n" + body,
+        "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": False,
+    }
+    clean_issues = validate_entities([entity], source_text=body, clean_evidence=True)
+    mismatch = next(issue for issue in clean_issues if issue["code"] == "entity.evidence_not_in_clean_text")
+    assert mismatch["severity"] == "warning"
+    assert "entity.evidence_not_in_source" not in _codes(clean_issues)
+    assert not has_blocking_issues(clean_issues)
+
+    source_issues = validate_entities([entity], source_text=body)
+    assert "entity.evidence_not_in_source" in _codes(source_issues)
+    assert has_blocking_issues(source_issues)
+
+
+def test_only_actual_date_shape_warns_on_registration_number():
+    entity = {
+        "type": "registration_number", "value": "15.12.2026",
+        "evidence": "№ 15.12.2026", "page": 1, "paragraph": 1,
+        "confidence": 0.9, "handwritten": False,
+    }
+    assert "entity.number_looks_like_date" in _codes(
+        validate_entities([entity], source_text="№ 15.12.2026")
+    )
+
+
+def test_orphan_image_suffixes_and_committee_staff_removed():
+    raw = (
+        "м.п.\n\nЗАКЛЮЧЕНИЕ\nо возможности открытого опубликования пособия\n\n"
+        "Комиссия проверила материалы и разрешила открытое опубликование.\n\n"
+        "Члены комиссии\n| img: 2\nслужащий Кулешов В.Е.\n"
+        "| bbox: 10 20 30 40\nслужащая Шолох В.В."
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.startswith("ЗАКЛЮЧЕНИЕ")
+    assert "Комиссия проверила материалы" in cleaned
+    for forbidden in ("м.п.", "| img:", "| bbox:", "Члены комиссии", "служащий", "служащая"):
+        assert forbidden not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_repeated_trailing_signature_parentheticals_removed_once():
+    tail = "(военно-политической работы в войсках (силах))"
+    raw = (
+        "ЗАКЛЮЧЕНИЕ\n\nКомиссия подтвердила возможность открытого опубликования.\n\n"
+        + "\n\n".join([tail, tail, tail])
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.endswith("открытого опубликования.")
+    assert tail not in cleaned
+    assert to_plain_text(cleaned) == cleaned
+
+    single = "Пояснение\n\nТекст документа.\n\n(важное содержательное уточнение)"
+    assert to_plain_text(single).endswith("(важное содержательное уточнение)")
+
+
+def test_multiline_deputy_approval_and_teacher_signatures_removed():
+    raw = (
+        "УТВЕРЖДАЮ\nВрио заместителя начальника университета по учебной и научной работе\n"
+        "| img: 1\nИ. Фукс\n\nЗАКЛЮЧЕНИЕ\nо возможности опубликования диссертации\n\n"
+        "Комиссия подтвердила отсутствие сведений ограниченного распространения.\n\n"
+        "Председатель комиссии:\nСтарший преподаватель 23 кафедры\nполковник\n"
+        "| img: 2\nДоцент 23 кафедры\n| img: 2\nПреподаватель 23 кафедры"
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.startswith("ЗАКЛЮЧЕНИЕ")
+    assert "Комиссия подтвердила отсутствие" in cleaned
+    for forbidden in (
+        "Врио заместителя", "И. Фукс", "Председатель комиссии",
+        "преподаватель", "Доцент", "полковник", "| img:",
+    ):
+        assert forbidden not in cleaned
+    assert validate_document_text(cleaned) == []
+
+
+def test_grounded_but_nonverbatim_value_is_warning_not_blocking_error():
+    body = "Комиссия провела проверку материалов и подтвердила возможность открытого опубликования документа."
+    entities = [
+        {
+            "type": "position", "value": "начальника", "evidence": "начальнику отдела",
+            "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": False,
+        },
+        {
+            "type": "document_text", "value": body, "evidence": body,
+            "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": False,
+        },
+    ]
+    issues = validate_entities(entities, source_text="начальнику отдела\n" + body)
+    mismatch = next(issue for issue in issues if issue["code"] == "entity.value_not_in_evidence")
+    assert mismatch["severity"] == "warning"
+    assert not has_blocking_issues(issues)

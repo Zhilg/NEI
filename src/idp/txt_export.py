@@ -16,22 +16,17 @@ with the document text. Rubricator codes and document metadata remain in
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from pathlib import Path
 
 from idp.config import settings
+from idp.entity_export import sanitize_stem, with_filename_suffix
 
 logger = logging.getLogger(__name__)
 
-_UNSAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
-
 
 def _sanitize_name(name: str) -> str:
-    cleaned = _UNSAFE_NAME_RE.sub("_", " ".join(name.split())).strip().strip(".")
-    if len(cleaned) > 240:
-        cleaned = cleaned[:240].rstrip(" .")
-    return cleaned or "unnamed"
+    return sanitize_stem(name, suffix=".txt.tmp")
 
 
 class TxtExporter:
@@ -66,7 +61,7 @@ class TxtExporter:
             candidate = previous if previous == base else base
             counter = 2
             while candidate.casefold() in self._used and candidate != previous:
-                candidate = f"{base}_{counter}"
+                candidate = with_filename_suffix(base, f"_{counter}", suffix=".txt.tmp")
                 counter += 1
             self._used.add(candidate.casefold())
         out_path = self.root / f"{candidate}.txt"

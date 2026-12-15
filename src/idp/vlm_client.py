@@ -486,14 +486,31 @@ def _ground_entity_in_source(entity: dict, source_text: str) -> dict:
     evidence_span = _source_span(source_text, evidence_candidate)
     if evidence_span is not None:
         grounded["evidence"] = evidence_span
+        if grounded.get("type") == "document_reference":
+            value = str(grounded.get("value", "")).strip()
+            normalized_value = _normalize_title_match(value)
+            normalized_evidence = _normalize_title_match(evidence_span)
+            value_numbers = re.findall(r"\d+(?:[.-]\d+)*", value)
+            evidence_numbers = re.findall(r"\d+(?:[.-]\d+)*", evidence_span)
+            if (
+                normalized_value not in normalized_evidence
+                and value_numbers
+                and value_numbers == evidence_numbers
+            ):
+                # Падеж и грамматическая форма ссылки могут отличаться. Если
+                # вид документа, даты и номера совпадают, сохраняем только
+                # точную формулировку источника, не выдумывая нормализацию.
+                grounded["value"] = evidence_span
         return grounded
     value = str(grounded.get("value", "")).strip()
     value_candidate = value.replace("\\n", "\n").replace("\\r", "\r")
     value_span = _source_span(source_text, value_candidate)
     if value_span is not None:
-        grounded["evidence"] = value_span
-        if grounded.get("type") == "document_text":
+        # Сохраняем точный источник, включая реальные переводы строк вместо
+        # literal "\\n". Иначе value не совпадёт с собственным evidence.
+        if "\\n" in value or "\\r" in value or grounded.get("type") == "document_text":
             grounded["value"] = value_span
+        grounded["evidence"] = value_span
         return grounded
     if grounded.get("type") == "document_text":
         body_span = _document_text_source_span(source_text, value_candidate)
@@ -503,6 +520,32 @@ def _ground_entity_in_source(entity: dict, source_text: str) -> dict:
             grounded["value"] = body_span
             grounded["evidence"] = body_span
     return grounded
+
+
+def ensure_document_text_entity(
+    entities: list[dict],
+    *,
+    source_text: str,
+    clean_text: str,
+    page: int = 1,
+) -> list[dict]:
+    """Восстановить обязательный document_text точными границами источника."""
+    if any(entity.get("type") == "document_text" for entity in entities):
+        return entities
+    body_span = _document_text_source_span(source_text, clean_text)
+    if body_span is None:
+        return entities
+    entities.append({
+        "type": "document_text",
+        "value": body_span,
+        "normalized_value": None,
+        "page": max(1, page),
+        "paragraph": 0,
+        "evidence": body_span,
+        "confidence": 0.8,
+        "handwritten": "[HANDWRITTEN:" in body_span,
+    })
+    return entities
 
 
 def _process_entity(entity: dict, source_text: str, page: int, test_mode: bool = False) -> dict | None:

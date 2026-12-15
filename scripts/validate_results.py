@@ -100,8 +100,9 @@ def _source_text(input_root: Path | None, source: str, location: str, issues: li
                     continue
             return raw.decode("utf-8", errors="replace")
         if candidate.suffix.lower() == ".pdf":
-            from idp.renderer import extract_pdf_text
-            return extract_pdf_text(candidate)[0]
+            # PDF никогда не сверяем со встроенным текстовым слоем: production
+            # использует только OCR. В режиме all источником проверки служит TXT.
+            return None
         if candidate.suffix.lower() == ".docx":
             from idp.docx_converter import extract_docx_text
             return extract_docx_text(candidate)
@@ -145,6 +146,7 @@ def validate_output(
 
         txt_paths: list[Path] = []
         entity_paths: list[Path] = []
+        clean_sources: dict[str, str] = {}
         documents = record.get("documents") or []
         if not isinstance(documents, list):
             issues.append(_issue("run.bad_documents", "error", "documents должен быть массивом", location))
@@ -164,6 +166,7 @@ def validate_output(
                 issues.append(_issue("artifact.txt_unreadable", "error", str(exc), str(path)))
                 continue
             issues.extend(validate_document_text(text, location=str(path)))
+            clean_sources[path.stem] = text
             bucket["txt"].append({"path": path, "text": text})
             if index < len(documents) and isinstance(documents[index], dict):
                 info = documents[index]
@@ -209,9 +212,10 @@ def validate_output(
                 title, source_text=evidence or title, evidence=evidence,
                 method=method, filename_stem=path.stem, location=str(path),
             ))
-            if source not in source_cache:
+            clean_source = clean_sources.get(path.stem)
+            if clean_source is None and source not in source_cache:
                 source_cache[source] = _source_text(input_root, source, str(path), issues)
-            raw_source = source_cache[source]
+            raw_source = clean_source if clean_source is not None else source_cache.get(source)
             if raw_source is None:
                 issues.append(_issue(
                     "entities.source_unavailable", "warning",
@@ -220,7 +224,7 @@ def validate_output(
             entities = payload.get("entities")
             issues.extend(validate_entities(
                 entities, source_text=raw_source or "", check_source=raw_source is not None,
-                location=str(path),
+                clean_evidence=clean_source is not None, location=str(path),
             ))
             bucket["entities"].append({"path": path, "payload": payload})
 

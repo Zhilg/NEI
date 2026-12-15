@@ -11,6 +11,7 @@ None (файл уходит в VLM).  Лучше лишний VLM-прогон, 
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from idp.renderer import open_pdf
@@ -38,6 +39,11 @@ _AVG_WORD_MAX = 12.0
 # пороге уйдут в VLM — осознанная жертва консервативности.
 _MAX_CYRILLIC_RATIO = 0.05
 _MIN_DIACRITIC_LATIN_RATIO = 0.005
+# Extended Latin/IPA в смеси с кириллицей — характерный сломанный шрифт
+# газетных PDF («ǏǸǭǱ…»). Наличие нормального русского текста такой слой
+# не оправдывает: повреждённые заголовки надо восстанавливать через VLM.
+_MAX_EXTENDED_LATIN_RATIO = 0.001
+_EXTENDED_LATIN_RE = re.compile(r"[\u0180-\u02af]")
 
 _PSEUDOGRAPH = "█▓▒░│┃┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬"
 
@@ -73,6 +79,9 @@ def looks_like_clean_text(text: str, page_count: int) -> bool:
         return False
     avg = n / len(words)
     if not (_AVG_WORD_MIN <= avg <= _AVG_WORD_MAX):
+        return False
+    extended_latin = len(_EXTENDED_LATIN_RE.findall(t))
+    if extended_latin / n > _MAX_EXTENDED_LATIN_RATIO:
         return False
     cyrillic = sum(1 for c in t if _is_cyrillic(c))
     if cyrillic / n >= _MAX_CYRILLIC_RATIO:

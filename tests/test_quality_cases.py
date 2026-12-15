@@ -150,6 +150,19 @@ def test_compose_defaults_guard():
         )
 
 
+def test_offline_two_gpu_config_guard():
+    """Офлайн-override заменяет список GPU и не включает compatibility mode."""
+    base = (REPO_ROOT / "infra" / "compose" / "local.yml").read_text(encoding="utf-8")
+    override = (REPO_ROOT / "infra" / "compose" / "offline-2gpu.yml").read_text(encoding="utf-8")
+    config = (REPO_ROOT / "config" / "offline-2gpu.conf").read_text(encoding="utf-8")
+    assert "${IDP_VLLM_TENSOR_PARALLEL_SIZE:-1}" in base
+    assert "devices: !override" in override
+    assert '"${IDP_VLLM_VL_GPU_0:-0}"' in override
+    assert '"${IDP_VLLM_VL_GPU_1:-1}"' in override
+    assert "IDP_VLLM_TENSOR_PARALLEL_SIZE=2" in config
+    assert "IDP_VLLM_ENABLE_CUDA_COMPATIBILITY=0" in config
+
+
 def test_degenerate_strip_page_boosted_to_min_side(tmp_path, monkeypatch):
     """Страницы-«полосы» (медиабокс в пунктах) давали 4px-картинки, на которых
     падал Qwen3VLProcessor (400 Bad Request на всех репликах сразу)."""
@@ -287,7 +300,7 @@ def test_post_reconstruct_passes_through_other_errors():
 
 
 # ---------------------------------------------------------------------------
-# Быстрый путь: чистый текстовый слой -> сразу текст, мусор -> VLM
+# Диагностическая эвристика текстового слоя (в production PDF всегда идёт в OCR)
 # ---------------------------------------------------------------------------
 
 from idp.textlayer import extract_clean_text_layer, looks_like_clean_text  # noqa: E402
@@ -296,6 +309,15 @@ from idp.textlayer import extract_clean_text_layer, looks_like_clean_text  # noq
 def test_looks_like_clean_text_accepts_real_russian():
     text = ("Война и мир. " * 500 + "\n") * 3
     assert looks_like_clean_text(text, page_count=3)
+
+
+def test_looks_like_clean_text_rejects_mixed_cyrillic_and_broken_font():
+    """Нормальная кириллица не должна маскировать испорченные газетные глифы."""
+    text = (
+        "Нормальный русский текст газетной публикации, который извлечён верно. " * 180
+        + "ǏǸǭǱǵǹǵǽ ǜǠǟǕǚ " * 12
+    ) * 3
+    assert looks_like_clean_text(text, page_count=3) is False
 
 
 @pytest.mark.parametrize("bad", [
@@ -342,26 +364,26 @@ def test_extract_clean_text_layer_rejects_garbage_layer(tmp_path):
     assert extract_clean_text_layer(pdf) is None
 
 
-def test_worker_clean_textlayer_bypasses_vlm(workspace, monkeypatch):
-    """Чистый слой обрабатывается сразу — VLM-фолбэк не дёргается."""
+def test_worker_clean_textlayer_still_uses_vlm(workspace, monkeypatch):
+    """PDF всегда идёт через OCR, даже при идеальном встроенном текстовом слое."""
     from idp import worker as worker_mod
 
     calls: list = []
 
     async def fake(self, file_path, relative):
         calls.append(file_path)
-        return "", 0
+        return "Война и мир. " * 200, 2
 
     monkeypatch.setattr(worker_mod.Worker, "_reconstruct_with_vlm", fake)
     body = "Война и мир. " * 250
     _make_layer_pdf(workspace.input / "book.pdf", body, pages=2)
     _run(Worker())
 
-    assert calls == [], "VLM вызван для чистого текстового слоя!"
+    assert len(calls) == 1, "PDF с чистым текстовым слоем обошёл OCR"
     txt = (workspace.output / "txts" / "book.txt").read_text(encoding="utf-8")
     assert "Война и мир" in txt
     results = _read_results(workspace.output)
-    assert results[0]["documents"][0].get("source") == "textlayer"
+    assert results[0]["documents"][0].get("source") != "textlayer"
 
 
 def test_worker_dirty_layer_falls_back_to_vlm(workspace, monkeypatch):
@@ -1004,7 +1026,7 @@ def test_to_plain_text_strips_embedded_base64_images():
     assert "конец строки" in out
 
 
-def test_reprocess_overwrites_own_txt_no_dups(workspace):
+def test_reprocess_overwrites_own_txt_no_dups(workspace, ocr_stub):
     """Переработка (verify -> retry) перезаписывает свой txt на месте —
     в том числе под переименованным по теме именем.  Никаких _2 и сирот."""
     from idp.worker import Worker
