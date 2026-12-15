@@ -524,3 +524,70 @@ def test_reflowed_signature_fragments_and_position_tails_are_removed():
     assert "Заключение: материалы могут быть открыто опубликованы." in cleaned
     assert "подпись" not in cleaned.lower()
     assert "руководитель-эксперт" not in cleaned
+
+
+
+def test_title_block_metadata_removed_but_printed_titles_kept():
+    raw = (
+        "Приложение Б\n\nTitle Block Information:\n\n"
+        "Изм  Лист  № докум.  Подп.  Дата\n"
+        "Разраб.  Навродский  18.05\nПров.  Сеньков  22.05\nУтв.  Уласень  23.05\n\n"
+        "Main Title: Система АПЧМ СОЦ Subtitle: Схема электрическая функциональная "
+        "Document Number: АБВГ.11.05.0211.268 Э2 Department: 11 каф. Sheet Info: Лист 1"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Система АПЧМ СОЦ" in cleaned
+    assert "Схема электрическая функциональная" in cleaned
+    for forbidden in ("Title Block", "Main Title", "Document Number", "Разраб.", "Пров.", "Утв."):
+        assert forbidden not in cleaned
+    assert not has_blocking_issues(validate_document_text(cleaned))
+
+
+def test_all_table_pipes_are_flattened_to_plain_text():
+    raw = (
+        "FICHA DE MATERIAL\n\n| | FICHA DE MATERIAL\n"
+        "Nº 45400 | DESIGNAÇÃO\nARMAMENTO | | |\n\n"
+        "| B, b | произносится как русский звук б | bomba [бомба]"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Nº 45400  DESIGNAÇÃO" in cleaned
+    assert "B, b  произносится как русский звук б  bomba [бомба]" in cleaned
+    assert "|" not in cleaned
+    assert "text.markdown" in _codes(validate_document_text(raw))
+    assert not has_blocking_issues(validate_document_text(cleaned))
+
+
+def test_unfilled_form_fields_and_signature_annotations_are_removed():
+    raw = (
+        "АКТ об использовании рационализаторского предложения\n\n"
+        "Рационализаторское предложение № " + "\\" * 12 + "\n\n"
+        "Рационализаторское предложение № Усовершенствование стенда "
+        "(наименование рационализаторского предложения)\n\n"
+        "использовано с « » 20 г. в учебном процессе "
+        "(данные об объеме использования)\n\n"
+        "В соответствии с описанием рационализаторского предложения.\n\n"
+        "кэр = В. Кириченко кэр = Д. Дорожин\n\n"
+        "«_» __________ 20_ г.\n\n[Signatures] А. Наборов"
+    )
+
+    cleaned = to_plain_text(raw)
+
+    assert "Усовершенствование стенда" in cleaned
+    assert "использовано в учебном процессе" in cleaned
+    assert "В соответствии с описанием" in cleaned
+    for forbidden in ("наименование", "данные об объеме", "кэр", "Signatures", "___", "« »"):
+        assert forbidden not in cleaned
+    assert not has_blocking_issues(validate_document_text(cleaned))
+
+
+def test_crossword_section_label_is_not_document_title():
+    source = "Unit 6/3 Variant 2\n\nAcross\n\n4. приложение"
+    issues = validate_title(
+        "Across", source_text=source, evidence="Across", method="vlm",
+    )
+    assert "title.section_label" in _codes(issues)
+    assert has_blocking_issues(issues)

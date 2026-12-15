@@ -87,3 +87,21 @@ def test_cli_mode_comes_from_explicit_argument(monkeypatch):
     )
     args = worker._parse_args()
     assert args.mode == "entities"
+
+
+
+def test_generic_vlm_section_title_uses_printed_document_heading(monkeypatch):
+    from idp import worker
+
+    async def fake_title(*, text):
+        return {"title": "Across", "evidence": "Across"}
+
+    monkeypatch.setattr(settings, "title_vlm_enabled", True)
+    monkeypatch.setattr(worker, "extract_document_title", fake_title)
+
+    info = asyncio.run(Worker(mode="text")._title_for_document(
+        "Unit 6/3 Variant 2\n\nAcross\n\n4. приложение",
+    ))
+
+    assert info["title"] == "Unit 6/3 Variant 2"
+    assert info["method"] == "fallback"

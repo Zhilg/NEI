@@ -14,7 +14,7 @@ from pathlib import Path
 
 from idp.entity_export import sanitize_stem, with_filename_suffix
 from idp.entity_schema import entity_type_names
-from idp.plaintext import to_plain_text
+from idp.plaintext import is_generic_section_heading, to_plain_text
 
 VISUAL_ENTITY_TYPES = {"state_coat_of_arms", "armed_forces_emblem", "seal", "signature"}
 LONG_ENTITY_TYPES = {
@@ -127,9 +127,11 @@ def validate_document_text(text: str, *, location: str = "text") -> list[dict]:
         issues.append(_issue("text.no_prose", "error", "В TXT нет значимого текстового содержания", location))
     patterns = (
         ("text.html", r"<!--|<\/?(?:html|body|p|div|span|table|br|u|b|i|strong|em)(?:\s|\/?>)", "HTML или служебный комментарий"),
-        ("text.markdown", r"^#{1,6}\s+|\*\*[^*]+\*\*|```", "Markdown-разметка"),
+        ("text.markdown", r"^#{1,6}\s+|\*\*[^*]+\*\*|```|(?:^|\s)\|(?:\s|$)", "Markdown или табличная разметка"),
         ("text.base64", r"data:image/[^\s]+;base64,|^[A-Za-z0-9+/]{160,}={0,3}$", "Base64-вложение"),
-        ("text.image_annotation", r"\[(?:Image|HANDWRITTEN):|^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", "Служебная VLM-аннотация"),
+        ("text.image_annotation", r"\[(?:Image|HANDWRITTEN):|\[Signatures?\]|^\s*\|\s*(?:img:\s*\d+|bbox:\s*[\d.\s]+)\s*$", "Служебная VLM-аннотация"),
+        ("text.blank_form", r"_{3,}|\\{8,}|«\s*»\s*\d{2,4}\s*г\.?", "Незаполненное поле или пустая дата бланка"),
+        ("text.form_hint", r"\(\s*(?:наименование\s+[^)\n]+|данные\s+об\s+объеме\s+использования)\s*\)", "Подсказка незаполненного поля бланка"),
         ("text.broken_font", r"[\u0180-\u02af]", "Символы сломанного шрифта или OCR-абракадабра"),
     )
     for code, pattern, message in patterns:
@@ -181,6 +183,11 @@ def validate_title(
     issues: list[dict] = []
     if not title.strip():
         return [_issue("title.missing", "warning", "Печатный заголовок не найден; использовано имя источника", location)]
+    if is_generic_section_heading(title):
+        issues.append(_issue(
+            "title.section_label", "error",
+            "Вместо названия документа выбрана метка внутреннего раздела", location,
+        ))
     normalized_title = _normalize_match(title)
     normalized_source = _normalize_match(source_text)
     if _TITLE_SERVICE_RE.match(title.strip()):

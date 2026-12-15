@@ -272,7 +272,34 @@ _SIGNATURE_FORM_LINE_RE = re.compile(
 _FORM_SIGNATURE_RE = re.compile(
     r"^(?:с\s+началом\b.*ознакомлены:?|\(?подписи,\s*фамилии.*)$", re.IGNORECASE,
 )
-_BLANK_FORM_DATE_RE = re.compile(r"^«\s*»\s*\d{2,4}\s*г\.?$", re.IGNORECASE)
+_BLANK_FORM_DATE_RE = re.compile(
+    r"^«[\s_]*»[\s_]*(?:\d{2,4})?_*\s*г\.?$", re.IGNORECASE,
+)
+_UNFILLED_FORM_LINE_RE = re.compile(r"_{3,}|\\{8,}")
+_FORM_FIELD_HINT_RE = re.compile(
+    r"\(\s*(?:наименование\s+[^)\n]+|данные\s+об\s+объеме\s+использования)\s*\)",
+    re.IGNORECASE,
+)
+_EMPTY_FORM_DATE_FRAGMENT_RE = re.compile(
+    r"(?:\bс\s+)?«\s*»\s*\d{2,4}\s*г\.?[ \t]*", re.IGNORECASE,
+)
+_TECHNICAL_TITLE_INFO_RE = re.compile(r"^title\s+block\s+information\s*:?$", re.IGNORECASE)
+_TECHNICAL_TITLE_STAMP_RE = re.compile(
+    r"^(?:изм\s+лист\s+№\s*докум\.?\s+подп\.?\s+дата|"
+    r"(?:разраб\.?|пров\.?|утв\.?)\s+\S+.*)$",
+    re.IGNORECASE,
+)
+_MAIN_TITLE_BLOCK_RE = re.compile(r"^main\s+title\s*:", re.IGNORECASE)
+_TITLE_BLOCK_FIELD_RES = {
+    name: re.compile(
+        rf"\b{label}\s*:\s*(.*?)(?=\s+(?:main\s+title|subtitle|document\s+number|department|sheet\s+info)\s*:|$)",
+        re.IGNORECASE,
+    )
+    for name, label in {
+        "title": r"main\s+title",
+        "subtitle": r"subtitle",
+    }.items()
+}
 _FORM_IMPRINT_RE = re.compile(r"^приложение\s+№\s*\d+\s+к\s+инструкции\b.*$", re.IGNORECASE)
 _SIGNATURE_DETAILS_RE = re.compile(
     r"^.*\((?:воинское\s+звание,\s*)?подпис[ьи]\b[^)]*\)\s*$", re.IGNORECASE,
@@ -282,7 +309,7 @@ _EXPERT_POSITION_FRAGMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _HANDWRITTEN_SIGNATURE_LINE_RE = re.compile(
-    r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|signature\b)\s*.*$",
+    r"^(?:\[HANDWRITTEN:\s*signature(?:\|[^\]]*)?\]|\[signatures?\]|signature\b|кэр\s*=)\s*.*$",
     re.IGNORECASE,
 )
 _APPROVAL_ORG_RE = re.compile(
@@ -679,11 +706,17 @@ _TITLE_SENTENCE_START_RE = re.compile(
 )
 _TITLE_VERB_END_RE = re.compile(r"(?:ать|ять|еть|ить|аем|яем|уем|или|ели)$", re.IGNORECASE)
 _TITLE_VOWELS = frozenset("аеёиоуыэюяaeiouy")
-_TITLE_ALLOWED_PUNCT = frozenset(".,:;!?…—–-()[]«»\"'")
+_TITLE_ALLOWED_PUNCT = frozenset(".,:;!?…—–-/()[]«»\"'")
 _TITLE_BOILERPLATE = frozenset({
     "утверждаю", "согласовано", "приложение", "содержание", "оглавление",
     "межгосударственный стандарт", "стандарт", "издание официальное", "текст",
 })
+
+
+def is_generic_section_heading(value: str) -> bool:
+    """Метка раздела внутри документа, а не печатное название документа."""
+    normalized = " ".join(value.strip().strip(".:").casefold().split())
+    return normalized in {"across", "down", "по горизонтали", "по вертикали"}
 
 
 def is_probable_title(s: str) -> bool:
@@ -781,8 +814,9 @@ def sanitize_filename(title: str, limit: int = 120) -> str:
 
 def _flatten_line(s: str) -> str:
     s = _BASE64_DATAURI_RE.sub(" ", s).strip()  # встроенная картинка — не текст
-    # Таблица: | a | b | -> "a  b" (строки-разделители отсеяны выше).
-    if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
+    # Таблица: | a | b | -> "a  b". OCR часто ставит вертикальные
+    # разделители только между ячейками, без внешних границ строки.
+    if re.search(r"(?:^|\s)\|(?:\s|$)", s):
         cells = [c.strip() for c in s.strip("|").split("|")]
         cells = [c for c in cells if c and not re.fullmatch(r":?-+:?", c)]
         if cells:
@@ -856,6 +890,9 @@ def to_plain_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:u|b|i|strong|em)(?:\s[^>]*)?>", "", text, flags=re.IGNORECASE)
+    # Подсказки незаполненного бланка и пустые даты не являются содержанием.
+    text = _FORM_FIELD_HINT_RE.sub("", text)
+    text = _EMPTY_FORM_DATE_FRAGMENT_RE.sub("", text)
     text = _strip_repeated_running_headers(text)
     text = text.replace("\f", "\n")
     # Склейка перенесённых слов («Пери-\нод» -> «Период») — до построчной
@@ -901,11 +938,29 @@ def to_plain_text(text: str) -> str:
         if not s:
             out.append("")
             continue
+        if _UNFILLED_FORM_LINE_RE.search(s):
+            continue  # незаполненное поле бланка, а не содержание документа
         if _COMMENT_LINE_RE.match(s):
             continue
         if _IMAGE_ANN_LINE_RE.match(s):
             continue
         semantic = _flatten_line(s)
+        if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_INFO_RE.match(semantic):
+            continue
+        if not in_code_fence and head_lines < 30 and _TECHNICAL_TITLE_STAMP_RE.match(semantic):
+            continue
+        if not in_code_fence and head_lines < 30 and _MAIN_TITLE_BLOCK_RE.match(semantic):
+            title_parts = [
+                match.group(1).strip()
+                for pattern in _TITLE_BLOCK_FIELD_RES.values()
+                if (match := pattern.search(semantic)) and match.group(1).strip()
+            ]
+            if title_parts:
+                out.append(title_parts[0])
+                if len(title_parts) > 1:
+                    out.extend(["", title_parts[1]])
+                head_lines += len(title_parts)
+                continue
         if not in_code_fence and _looks_like_spaced_ocr_garbage(semantic):
             continue  # «ГО СТ 2 .1 0 9», «М Е Ж Г О С У Д...»
         if not in_code_fence and head_lines < 30 and (

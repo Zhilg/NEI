@@ -36,7 +36,14 @@ from idp.document_classifier import detect_document_type
 from idp.docx_converter import extract_docx_text
 from idp.entity_export import EntityExporter
 from idp.html_converter import extract_html_text, convert_html_folder_to_markdown
-from idp.plaintext import ensure_title_in_text, to_plain_text, plan_merge, merge_parts, extract_title
+from idp.plaintext import (
+    ensure_title_in_text,
+    extract_title,
+    is_generic_section_heading,
+    merge_parts,
+    plan_merge,
+    to_plain_text,
+)
 from idp.quality import (
     has_blocking_issues,
     summarize_issues,
@@ -536,7 +543,7 @@ class Worker:
         if settings.title_vlm_enabled:
             try:
                 title = await extract_document_title(text=raw_text)
-                if title:
+                if title and not is_generic_section_heading(title["title"]):
                     return {
                         "title": title["title"],
                         "evidence": title["evidence"],
@@ -632,6 +639,7 @@ class Worker:
                                 entity for entity in doc["entities"]
                                 if entity.get("type") == "document_title"
                                 and entity.get("value") and entity.get("evidence")
+                                and not is_generic_section_heading(str(entity["value"]))
                             ),
                             None,
                         )
