@@ -358,3 +358,22 @@ def test_document_date_normalized_value_recomputed_or_discarded():
         "type": "document_date", "value": "декабрь 2026", "normalized_value": "31.12.2026",
     }])
     assert unparsed[0]["normalized_value"] is None
+
+
+def test_document_reference_date_is_corrected_by_grounded_evidence():
+    from idp.vlm_client import _ground_entity_in_source
+
+    evidence = "Ссылка: приказ № ОП-00343 от 01.11.2026."
+    entity = {
+        "type": "document_reference",
+        "value": "Ссылка: приказ № ОП-00343 от 01.01.2026.",
+        "evidence": evidence,
+    }
+    grounded = _ground_entity_in_source(entity, evidence)
+    assert grounded["value"] == evidence
+    assert grounded["evidence"] == evidence
+
+    other_number = _ground_entity_in_source(
+        {**entity, "value": "Ссылка: приказ № ОП-99999 от 01.01.2026."}, evidence,
+    )
+    assert other_number["value"] == "Ссылка: приказ № ОП-99999 от 01.01.2026."

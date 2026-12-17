@@ -373,7 +373,7 @@ def _validate_entity(entity: dict) -> dict | None:
     value = str(entity.get("value", "")).strip()
     if not value:
         return None
-    if "\n" in value and etype not in _MULTILINE_VALUE_TYPES:
+    if "\n" in value and etype not in _LONG_VALUE_TYPES:
         return None
     if etype == "document_text":
         max_len = 1_000_000
@@ -512,10 +512,14 @@ def _ground_entity_in_source(entity: dict, source_text: str) -> dict:
             normalized_evidence = _normalize_title_match(evidence_span)
             value_numbers = re.findall(r"\d+(?:[.-]\d+)*", value)
             evidence_numbers = re.findall(r"\d+(?:[.-]\d+)*", evidence_span)
+            value_id = re.search(r"№\s*([A-Za-zА-Яа-яЁё0-9./-]+)", value)
+            evidence_id = re.search(r"№\s*([A-Za-zА-Яа-яЁё0-9./-]+)", evidence_span)
+            same_identifier = bool(
+                value_id and evidence_id and value_id.group(1) == evidence_id.group(1)
+            )
             if (
                 normalized_value not in normalized_evidence
-                and value_numbers
-                and value_numbers == evidence_numbers
+                and ((value_numbers and value_numbers == evidence_numbers) or same_identifier)
             ):
                 # Падеж и грамматическая форма ссылки могут отличаться. Если
                 # вид документа, даты и номера совпадают, сохраняем только
@@ -572,6 +576,43 @@ def ensure_document_text_entity(
         "evidence": body_span,
         "confidence": confidence,
         "handwritten": "[HANDWRITTEN:" in body_span,
+    })
+    return entities
+
+
+def ensure_document_title_entity(
+    entities: list[dict],
+    *,
+    title: str,
+    evidence: str,
+    source_text: str,
+    page: int = 1,
+) -> list[dict]:
+    """Сохранить независимо подтверждённый печатный заголовок в списке сущностей."""
+    if not title.strip():
+        return entities
+    source_span = _source_span(source_text, evidence) or _source_span(source_text, title)
+    if source_span is None:
+        return entities
+    wanted = _normalize_title_match(title)
+    if any(
+        entity.get("type") == "document_title"
+        and _normalize_title_match(str(entity.get("value") or "")) == wanted
+        for entity in entities
+    ):
+        return entities
+    # Независимый title-запрос точнее общего entity-запроса: убрать ошибочно
+    # выбранное название журнала/шапку, а не оставлять два конфликтующих title.
+    entities[:] = [entity for entity in entities if entity.get("type") != "document_title"]
+    entities.append({
+        "type": "document_title",
+        "value": title.strip(),
+        "normalized_value": None,
+        "page": max(1, page),
+        "paragraph": 0,
+        "evidence": source_span,
+        "confidence": 0.98,
+        "handwritten": "[HANDWRITTEN:" in source_span,
     })
     return entities
 

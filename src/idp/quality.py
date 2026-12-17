@@ -137,6 +137,7 @@ def validate_document_text(text: str, *, location: str = "text") -> list[dict]:
         ("text.form_hint", r"\(\s*(?:наименование\s+[^)\n]+|данные\s+об\s+объеме\s+использования)\s*\)", "Подсказка незаполненного поля бланка"),
         ("text.title_block", r"^(?:Title\s+Block\s+Information|Main\s+Title|Document\s+Number|Sheet\s+Info)\s*:|^(?:Изм\s+Лист\s+№\s*докум\.?|Разраб\.?|Пров\.?|Утв\.?)\s|^(?:Литера|Лист|Листов)\s*:|^Литера\s+Масса\s+Масштаб$|^Лист\s+Листов\s+\d+$|^\d+\s+(?:уч\.\s*взвод|каф\.?)$|^[A-ZА-ЯЁ0-9 .]*\d[A-ZА-ЯЁ0-9 .-]*\s+Э\d$", "Служебные поля штампа технического документа"),
         ("text.broken_font", r"[\u0180-\u02af]", "Символы сломанного шрифта или OCR-абракадабра"),
+        ("text.hyphenation", r"[^\W\d_][-\u00ad][ \t]*\n[ \t]*[^\W\d_]", "Слово разорвано переносом на следующую строку"),
     )
     for code, pattern, message in patterns:
         if re.search(pattern, text, re.IGNORECASE | re.MULTILINE):
@@ -322,6 +323,11 @@ def validate_entities(
                     date(year, month, day)
                 except ValueError:
                     issues.append(_issue("entity.impossible_date", "error", "Несуществующая календарная дата", where))
+        if etype == "coordination_stamp" and re.search(r"(?im)^\s*Виза\s*:", value + "\n" + evidence):
+            issues.append(_issue(
+                "entity.coordination_contains_visa", "error",
+                "Гриф согласования поглощает отдельную визу", where,
+            ))
         if etype == "registration_number" and re.fullmatch(
             r"(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})",
             value.strip(),

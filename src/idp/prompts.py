@@ -157,8 +157,16 @@ GENERAL RULES:
 - document_type is REQUIRED when a printed document kind is visible (for example,
   'ПРИКАЗ' or 'Служебное письмо'), even without a number or date.
 - document_title is the printed heading to the content, not a generated topic.
+- addressee is REQUIRED when the document has an addressed recipient before its title.
+  Copy the contiguous addressee block (position/organization and name when present).
+  Do not confuse it with a resolution or control officer placed after the body.
 - Distinguish signature (initials/surname) from position (job title).
 - Distinguish registration_number from incoming_document_reference and receipt_mark.
+- incoming_document_reference is REQUIRED for a header line such as
+  'Вх. № 123 от 01.12.2026'. Copy that entire line as value and evidence.
+- visa is REQUIRED for every visible visa line (often starting with 'Виза:').
+  coordination_stamp contains only the coordination stamp itself: never absorb a
+  following visa line into it, and never omit visa because coordination is present.
 - document_text is REQUIRED whenever a substantive body is present, even for a
   short one-paragraph document. It contains the COMPLETE body in reading order:
   every section heading, paragraph, list item and table row. Do not keep only

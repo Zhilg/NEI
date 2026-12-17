@@ -246,3 +246,60 @@ def test_order_electronic_signature_does_not_split_document(tmp_path: Path):
     documents = _split_into_documents(source, tmp_path / "order.txt")
     assert len(documents) == 1
     assert documents[0]["text"] == source
+
+
+def test_material_sentence_does_not_split_article(tmp_path: Path):
+    source = (
+        "Научный вестник № 1/2026\nМетоды анализа устойчивости\n\n"
+        "Материал посвящен анализу устойчивости программного комплекса.\n"
+        "Повышение квалификации сотрудников обеспечивает единый порядок работы."
+    )
+    documents = _split_into_documents(source, tmp_path / "article.pdf")
+    assert len(documents) == 1
+    assert "Материал посвящен" in documents[0]["text"]
+
+
+def test_explicit_material_marker_still_splits_collection(tmp_path: Path):
+    source = (
+        "Сборник материалов\nМатериал\nПервая самостоятельная статья.\n\n"
+        "Материал\nВторая самостоятельная статья."
+    )
+    documents = _split_into_documents(source, tmp_path / "collection.pdf")
+    assert len(documents) == 3
+    assert documents[1]["text"].startswith("Материал\nПервая")
+    assert documents[2]["text"].startswith("Материал\nВторая")
+
+
+def test_vlm_title_is_restored_as_grounded_entity():
+    from idp.vlm_client import ensure_document_title_entity
+
+    source = "УДК 004.17\n\nМетоды анализа проекта Меридиан 0008\n\nОсновной текст."
+    entities = ensure_document_title_entity(
+        [], title="Методы анализа проекта Меридиан 0008",
+        evidence="Методы анализа проекта Меридиан 0008", source_text=source,
+    )
+    assert len(entities) == 1
+    assert entities[0]["type"] == "document_title"
+    assert entities[0]["value"] == "Методы анализа проекта Меридиан 0008"
+    assert entities[0]["evidence"] in source
+
+    unchanged = ensure_document_title_entity(
+        entities, title="Другой заголовок", evidence="Другой заголовок", source_text=source,
+    )
+    assert unchanged == entities
+
+    ungrounded = ensure_document_title_entity(
+        [], title="Выдуманный заголовок", evidence="Выдуманный заголовок", source_text=source,
+    )
+    assert ungrounded == []
+
+    wrong = [{
+        "type": "document_title", "value": "Научный вестник № 2/2026",
+        "evidence": "Научный вестник № 2/2026",
+    }]
+    fixed = ensure_document_title_entity(
+        wrong, title="Методы анализа проекта Меридиан 0008",
+        evidence="Методы анализа проекта Меридиан 0008", source_text=source,
+    )
+    assert len(fixed) == 1
+    assert fixed[0]["value"] == "Методы анализа проекта Меридиан 0008"

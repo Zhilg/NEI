@@ -41,6 +41,38 @@ def test_quality_rules_accept_clean_content():
     assert validate_document_text(clean) == []
 
 
+def test_hyphenated_line_breaks_are_joined_and_validated():
+    raw = (
+        "Повышение квали-  \n  фикации сотрудников и профессиональ-\n"
+        "ная подготовка специалистов.\n"
+        "СОЦИАЛЬНО-\nУПРАВЛЕНЧЕСКИЙ аспект рассматривается отдельно.\n"
+        "Диапазон 10-\n20 и знак минуса не относятся к переносам слов."
+    )
+    cleaned = to_plain_text(raw)
+    assert "квалификации" in cleaned
+    assert "профессиональная" in cleaned
+    assert "СОЦИАЛЬНОУПРАВЛЕНЧЕСКИЙ" in cleaned
+    assert "10- 20" in cleaned
+    assert not has_blocking_issues(validate_document_text(cleaned))
+    assert "text.hyphenation" in _codes(validate_document_text(
+        "Документ содержит квали-\nфикацию и другой содержательный текст."
+    ))
+
+
+def test_content_sentence_is_not_removed_as_signature():
+    raw = (
+        "ОТЧЕТ\nОтчет об испытаниях проекта Альфа\n\n"
+        "Материал посвящен оценке результатов контрольных испытаний.\n\n"
+        "Ответственный специалист проверяет комплектность сведений и регистрирует результат.\n\n"
+        "Итоговое заключение формируется после сопоставления исходных данных.\n\n"
+        "И.И. Петров"
+    )
+    cleaned = to_plain_text(raw)
+    assert cleaned.splitlines()[0] == "Отчет об испытаниях проекта Альфа"
+    assert "Ответственный специалист проверяет комплектность сведений" in cleaned
+    assert "И.И. Петров" not in cleaned
+
+
 def test_title_and_entity_evidence_are_mandatory():
     title_issues = validate_title(
         "Придуманная тема", source_text="Настоящий заголовок\n\nТекст.",
@@ -710,3 +742,21 @@ def test_legal_reference_to_handbook_is_not_content():
     assert "см. справку" not in cleaned
     assert "718000 рублей" in cleaned
     assert "text.legal_annotation" in _codes(validate_document_text(raw))
+
+
+def test_coordination_stamp_must_not_absorb_visa():
+    source = "СОГЛАСОВАНО\nВиза: начальник отдела, А.А. Смирнов, 26.10.2026."
+    merged = {"type": "coordination_stamp", "value": source, "evidence": source,
+              "page": 1, "paragraph": 1, "confidence": 0.9, "handwritten": False}
+    issues = validate_entities([merged], source_text=source)
+    assert "entity.coordination_contains_visa" in _codes(issues)
+    assert has_blocking_issues(issues)
+
+    separate = [
+        {**merged, "value": "СОГЛАСОВАНО", "evidence": "СОГЛАСОВАНО"},
+        {**merged, "type": "visa", "value": source.splitlines()[1],
+         "evidence": source.splitlines()[1]},
+    ]
+    assert "entity.coordination_contains_visa" not in _codes(
+        validate_entities(separate, source_text=source)
+    )

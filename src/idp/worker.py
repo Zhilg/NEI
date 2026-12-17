@@ -66,6 +66,7 @@ from idp.txt_export import TxtExporter
 from idp.txt_normalize import clean_all_txts, clean_and_name_txts
 from idp.vlm_client import (
     ensure_document_text_entity,
+    ensure_document_title_entity,
     extract_document_title,
     extract_entities_from_text,
     get_vl_endpoints,
@@ -95,9 +96,9 @@ _COLLECTION_KEYWORDS = re.compile(
 
 # Lines that look like the start of a new article / story inside a collection.
 _ARTICLE_START_RE = re.compile(
-    r"^(?:Рассказ|Повесть|Очерк|Статья|Эссе|Поэзия|Стихи|Проза|"
+    r"^(?:(?:Рассказ|Повесть|Очерк|Статья|Эссе|Поэзия|Стихи|Проза|"
     r"Публицистика|Интервью|Заметка|Критика|Рецензия|"
-    r"Материал|Опубликовано|Рубрика)\b",
+    r"Опубликовано|Рубрика)\b|Материал(?:\s*[:—-]|\s*$))",
     re.IGNORECASE,
 )
 
@@ -637,6 +638,12 @@ class Worker:
                         doc["entities"], source_text=raw_text,
                         clean_text=clean_text, page=doc_page,
                     )
+                    if title_info.get("method") == "vlm":
+                        doc["entities"] = ensure_document_title_entity(
+                            doc["entities"], title=str(title_info.get("title") or ""),
+                            evidence=str(title_info.get("evidence") or ""),
+                            source_text=raw_text, page=doc_page,
+                        )
                     if title_info.get("method") != "vlm":
                         printed_title = next(
                             (

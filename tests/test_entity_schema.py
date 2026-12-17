@@ -31,6 +31,16 @@ def test_schema_is_exact_closed_29_in_requested_order():
     assert "person" not in entity_type_names()
 
 
+def test_legacy_schema_is_preserved_after_active_schema_without_activation():
+    schema = load_entity_schema()
+    legacy = schema["legacy_entity_schema"]
+    assert legacy["version"] == "entity-v1"
+    assert len(legacy["entity_types"]) == 50
+    assert legacy["entity_types"][0]["name"] == "person"
+    assert legacy["entity_types"][-1]["name"] == "volume"
+    assert "person" not in entity_type_names()
+
+
 def test_runtime_schema_update_cannot_add_types():
     before = build_entity_type_descriptions()
     update_entity_schema([{"name": "other", "description": "junk"}])
@@ -41,6 +51,10 @@ def test_runtime_schema_update_cannot_add_types():
 def test_entity_prompt_has_no_legacy_contradictions():
     prompt = entity_system_prompt()
     assert "There is no 'other' type" in prompt
+    assert "addressee is REQUIRED" in prompt
+    assert "incoming_document_reference is REQUIRED" in prompt
+    assert "visa is REQUIRED for every visible visa line" in prompt
+    assert "never omit visa because coordination is present" in prompt
     assert "Values longer than 150" not in prompt
     assert "PERSON NAMES" not in prompt
     for etype in EXPECTED:
@@ -58,6 +72,18 @@ def test_entity_processing_rejects_unknown_type_and_keeps_long_text():
     assert text is not None
     assert "\n" in text["value"]
     assert text["type"] == "document_text"
+
+
+def test_multiline_addressee_is_accepted_and_grounded():
+    source = "Начальнику управления\nИ.И. Петров\n\nО проверке"
+    entity = _process_entity({
+        "type": "addressee", "value": "Начальнику управления\nИ.И. Петров",
+        "evidence": "Начальнику управления\nИ.И. Петров", "confidence": 0.97,
+        "page": 1, "paragraph": 1,
+    }, source, 1)
+    assert entity is not None
+    assert entity["value"] == "Начальнику управления\nИ.И. Петров"
+    assert entity["evidence"] == entity["value"]
 
 
 def test_document_date_gets_iso_normalization():

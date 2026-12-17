@@ -310,6 +310,18 @@ def validate_output(
                     if isinstance(entity, dict)
                 }
                 wanted_types = set(rules.get("expected_entities") or [])
+                if expected_title and "document_title" in wanted_types:
+                    actual_titles = [
+                        _norm(entity.get("value"))
+                        for item in bucket["entities"]
+                        for entity in item["payload"].get("entities") or []
+                        if isinstance(entity, dict) and entity.get("type") == "document_title"
+                    ]
+                    if expected_title not in actual_titles:
+                        issues.append(_issue(
+                            "expected.entity_title_mismatch", "error",
+                            f"document_title не совпал с эталоном: {expected_title}", location,
+                        ))
                 expected_summary["expected_entity_types"] += len(wanted_types)
                 expected_summary["found_entity_types"] += len(wanted_types & actual_types)
                 for entity_type in sorted(wanted_types - actual_types):

@@ -176,7 +176,9 @@ _BASE64_DATAURI_RE = re.compile(
 )
 _BASE64_BLOB_LINE_RE = re.compile(r"^[a-z0-9+/]{120,}={0,3}$", re.IGNORECASE)
 # Перенос слова через дефис/мягкий дефис на следующей строке («Пери-\нод»).
-_DEHYPHEN_RE = re.compile(r"(?<![-\s])[-\u00ad]\n(?=[а-яёa-z])")
+# OCR может добавить пробелы у перевода строки и сохранить верхний регистр.
+# Ограничиваемся Unicode-буквами по обе стороны: числовые диапазоны не трогаем.
+_DEHYPHEN_RE = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\n[ \t]*(?=[^\W\d_])")
 # Конец предложения / конструкции, после которой нужен разрыв строки.
 _SENTENCE_END_RE = re.compile(r"[.!?…:;»)\]]$")
 # Маркер списка — строку со списком не приклеиваем к предыдущей.
@@ -452,9 +454,10 @@ def _strip_service_requisites(text: str) -> str:
             or re.match(r"^(?:справочно\s*:|ссылка\s*:|поступило\s+|виза\s*:)", stripped, re.IGNORECASE)
             or re.match(r"^\[(?:государственный\s+герб|эмблема|печать|подпись)\b.*\]$", stripped, re.IGNORECASE)
             or re.match(r"^м\.?\s*п\.?$", stripped, re.IGNORECASE)
-            or re.match(r"^(?:ПРИКАЗ|РАСПОРЯЖЕНИЕ|СЛУЖЕБНОЕ\s+ПИСЬМО)$", stripped)
+            or re.match(r"^(?:ПРИКАЗ|РАСПОРЯЖЕНИЕ|СЛУЖЕБНОЕ\s+ПИСЬМО|ОТЧЕТ|АКТ|ИНСТРУКЦИЯ)$", stripped)
             or _APPROVAL_DATE_RE.match(stripped)
-            or (index < 10 and _SIGNER_POSITION_RE.match(stripped))
+            or (index < 10 and _SIGNER_POSITION_RE.match(stripped)
+                and (not stripped.endswith((".", "!", "?", "…")) or re.search(r"(?:^|\s)(?:[A-ZА-ЯЁ]\.){1,2}$", stripped)))
             or (index < 10 and _SIGNATURE_LINE_RE.match(stripped))
         ):
             remove.add(index)
@@ -524,7 +527,8 @@ def _strip_service_requisites(text: str) -> str:
             or _EXPERT_POSITION_FRAGMENT_RE.match(stripped)
         ):
             remove.add(index)
-        elif _SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140:
+        elif (_SIGNER_POSITION_RE.match(stripped) and len(stripped) <= 140
+              and (not stripped.endswith((".", "!", "?", "…")) or re.search(r"(?:^|\s)(?:[A-ZА-ЯЁ]\.){1,2}$", stripped))):
             remove.add(index)
         elif _APPROVAL_RE.match(stripped):
             remove.add(index)
